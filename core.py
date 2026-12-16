@@ -394,7 +394,15 @@ def scan_library(roots: list[str]) -> tuple[list[Addon], list[str]]:
         seen[a.key] = seen.get(a.key, 0) + 1
     for a in addons:
         a.duplicate = seen[a.key] > 1
-    folders.sort(key=lambda p: (norm(p)))
+    # Sort as a tree, one folder level at a time (a plain text sort puts "Aircraft Enhancements"
+    # between "Aircraft" and "Aircraft\fnx-...", because a space sorts before the backslash).
+    order = [os.path.normpath(r) for r in roots if r and os.path.isdir(r)]
+
+    def tree_key(p):
+        root = next((i for i, r in enumerate(order) if under(p, r)), len(order))
+        rel = os.path.relpath(p, order[root]) if root < len(order) else p
+        return (root, [] if rel == "." else [part.lower() for part in rel.split(os.sep)])
+    folders.sort(key=tree_key)
     return addons, folders
 
 
