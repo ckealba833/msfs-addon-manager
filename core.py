@@ -1,0 +1,853 @@
+"""
+MSFS Addon Manager - everything that touches files (no UI).
+
+Your add-ons live in one or more library folders (sorted in sub-folders any way you like).
+Turning an add-on on creates a link to it in the MSFS 2024 Community folder; turning it off
+removes the link. The add-on itself is never copied or moved, so switching is instant.
+
+Links are directory junctions by default: they need no administrator rights and work on
+any NTFS drive. Symbolic links can be chosen in Settings (needed for network shares).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+from dataclasses import dataclass, field
+
+APP_NAME = "MSFS Addon Manager"
+APP_VERSION = "1.0.0"
+APP_AUTHOR = "Ridgeback"
+
+IS_WINDOWS = os.name == "nt"
+SIM_EXE = "FlightSimulator2024.exe"
+STEAM_APP_ID = "2537590"
+STORE_APP = r"shell:AppsFolder\Microsoft.Limitless_8wekyb3d8bbwe!App"
+
+# MSFS content_type -> label shown in the app
+TYPE_LABELS = {
+    "AIRCRAFT": "Aircraft", "LIVERY": "Livery", "SCENERY": "Scenery", "MISC": "Utility",
+    "CORE": "Core", "INSTRUMENTS": "Instruments", "MISSION": "Mission", "MODEL_LIBRARY": "Library",
+}
+TYPE_FILTERS = ["Aircraft", "Livery", "Scenery", "Library", "Utility", "Other"]
+
+TAG_COLORS = ["#0A84FF", "#30D158", "#FF9F0A", "#FF453A", "#BF5AF2", "#64D2FF", "#FFD60A", "#FF375F",
+              "#AC8E68", "#8E8E93"]
+
+
+# --------------------------------------------------------------------------
+# Paths / config
+# --------------------------------------------------------------------------
+
+def app_data_dir() -> str:
+    base = os.environ.get("APPDATA") or os.path.expanduser("~/.config")
+    d = os.path.join(base, APP_NAME)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def config_path() -> str:
+    return os.path.join(app_data_dir(), "config.json")
+
+
+DEFAULT_CONFIG = {
+    "sim_version": "",            # MS_STORE | STEAM | CUSTOM
+    "community_path": "",
+    "library_roots": [],          # folders holding your add-ons
+    "link_type": "junction",      # junction | symlink
+    "presets": {},                # name -> [addon keys]
+    "addons": {},                 # addon key -> {caption, description, url, link_name, tags, persistent,
+                                  #               never, deps, conflicts}
+    "tags": {},                   # tag name -> colour
+    "memory": [],                 # "Save selection" slot
+    "launch_target": "",          # "" = follow sim_version | STEAM | MS_STORE | CUSTOM
+    "launch_exe": "",             # custom launcher
+    "fast_launch": True,
+    "launch_preset": "",          # preset applied before launch ("" = keep current)
+    "ask_preset_on_launch": True, # show the launch sheet (pick a preset) before starting MSFS
+    "sort": "name",               # name | recent | size
+    "auto_disable_deps": True,    # turn dependencies off again when nothing enabled needs them
+    "warn_sim_running": True,
+    "close_after_launch": False,
+    "view": "grid",               # grid | list
+    "last_view": "all",
+    "collapsed": [],              # library folders folded up in the sidebar
+    "sizes": {},                  # path -> [mtime, bytes] cache
+    "backup_dir": "",
+    "backup_days": 0,             # automatic backup every N days (0 = off)
+    "last_backup": 0,
+    "copy_from_community": False, # copy + delete instead of move when taking folders out of Community
+    "official_enabled": False,    # link some add-ons into the real Official folder
+    "official_path": "",          # ...\Official\OneStore or ...\Official\Steam
+    "official_library": "",       # your folder for those add-ons
+    "root_captions": {},          # library folder -> name shown in the sidebar
+    "folder_colors": {},          # library folder -> colour
+    "preset_folders": {},         # preset -> folders that were fully on when it was saved
+    "preset_auto_new": True,      # new add-ons in those folders join the preset
+    "preset_lists": {},           # name -> [preset names] (apply several at once)
+    "show_hidden": False,
+    "hide_empty_folders": False,
+}
+
+
+def load_config() -> dict:
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    try:
+        with open(config_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            cfg.update({k: v for k, v in data.items() if k in DEFAULT_CONFIG})
+    except (OSError, ValueError):
+        pass
+    for k in ("presets", "addons", "tags", "sizes", "root_captions", "folder_colors", "preset_folders",
+              "preset_lists"):
+        if not isinstance(cfg.get(k), dict):
+            cfg[k] = {}
+    for k in ("library_roots", "memory", "collapsed"):
+        if not isinstance(cfg.get(k), list):
+            cfg[k] = []
+    return cfg
+
+
+_save_lock = threading.Lock()
+
+
+def save_config(cfg: dict) -> None:
+    with _save_lock:
+        try:
+            tmp = config_path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=1)
+            os.replace(tmp, config_path())
+        except OSError:
+            pass
+
+
+def backup_config(cfg: dict, folder: str) -> str:
+    """Zip config.json into the backup folder. Returns the zip path."""
+    save_config(cfg)
+    os.makedirs(folder, exist_ok=True)
+    out = os.path.join(folder, f"MSFS Addon Manager backup {time.strftime('%Y-%m-%d %H-%M')}.zip")
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(config_path(), "config.json")
+    return out
+
+
+def restore_config(zip_path: str) -> dict:
+    with zipfile.ZipFile(zip_path) as z:
+        data = json.loads(z.read("config.json").decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("not a settings backup")
+    with open(config_path(), "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    return load_config()
+
+
+def lp(path: str) -> str:
+    """Long-path-safe version of a path on Windows (\\\\?\\ prefix)."""
+    if not IS_WINDOWS:
+        return path
+    p = os.path.abspath(path)
+    if p.startswith("\\\\?\\"):
+        return p
+    if p.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + p[2:]
+    return "\\\\?\\" + p
+
+
+def norm(p: str) -> str:
+    if p.startswith("\\\\?\\UNC\\"):
+        p = "\\\\" + p[8:]
+    elif p.startswith("\\\\?\\"):
+        p = p[4:]
+    return os.path.normcase(os.path.normpath(p))
+
+
+def under(path: str, root: str) -> bool:
+    a, b = norm(path), norm(root)
+    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+
+# --------------------------------------------------------------------------
+# MSFS 2024 locations
+# --------------------------------------------------------------------------
+
+def usercfg_candidates(sim_version: str) -> list[str]:
+    la = os.environ.get("LOCALAPPDATA", "")
+    ad = os.environ.get("APPDATA", "")
+    store = os.path.join(la, "Packages", "Microsoft.Limitless_8wekyb3d8bbwe", "LocalCache", "UserCfg.opt")
+    steam = os.path.join(ad, "Microsoft Flight Simulator 2024", "UserCfg.opt")
+    if sim_version == "MS_STORE":
+        return [store]
+    if sim_version == "STEAM":
+        return [steam]
+    return [store, steam]
+
+
+def read_installed_packages_path(usercfg: str) -> str | None:
+    try:
+        with open(usercfg, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("InstalledPackagesPath"):
+                    m = re.search(r'"(.+)"', line)
+                    if m:
+                        return m.group(1)
+    except OSError:
+        pass
+    return None
+
+
+def detect_community(sim_version: str) -> tuple[str | None, str | None]:
+    """(community_path, detected_sim_version) for MSFS 2024."""
+    versions = [sim_version] if sim_version in ("MS_STORE", "STEAM") else ["MS_STORE", "STEAM"]
+    for v in versions:
+        for cfg in usercfg_candidates(v):
+            root = read_installed_packages_path(cfg)
+            if root:
+                community = os.path.join(root, "Community")
+                if os.path.isdir(community):
+                    return community, v
+    return None, None
+
+
+# --------------------------------------------------------------------------
+# Links (junctions / symbolic links)
+# --------------------------------------------------------------------------
+
+def is_link(path: str) -> bool:
+    try:
+        return os.path.islink(path) or bool(getattr(os.path, "isjunction", lambda p: False)(path))
+    except OSError:
+        return False
+
+
+def link_target(path: str) -> str | None:
+    """Where a link points, even when the target is gone."""
+    try:
+        t = os.readlink(path)
+    except (OSError, ValueError):
+        return None
+    if t.startswith("\\\\?\\UNC\\"):
+        t = "\\\\" + t[8:]
+    elif t.startswith("\\\\?\\"):
+        t = t[4:]
+    if not os.path.isabs(t):
+        t = os.path.join(os.path.dirname(path), t)
+    return os.path.normpath(t)
+
+
+def create_link(link: str, target: str, kind: str = "junction") -> None:
+    if os.path.lexists(link):
+        if is_link(link) and link_target(link) and norm(link_target(link)) == norm(target):
+            return
+        raise FileExistsError(f"“{os.path.basename(link)}” already exists in the Community folder")
+    if IS_WINDOWS and kind == "junction":
+        import _winapi  # noqa: PLC0415
+        _winapi.CreateJunction(os.path.abspath(target), os.path.abspath(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+def remove_link(link: str) -> None:
+    """Remove a link without touching what it points to. Never deletes a real folder."""
+    if not is_link(link):
+        if os.path.exists(link):
+            raise IsADirectoryError(f"“{os.path.basename(link)}” is a real folder, not a link")
+        return
+    try:
+        os.unlink(link)
+    except (IsADirectoryError, PermissionError, OSError):
+        os.rmdir(link)          # junctions on Windows
+
+
+# --------------------------------------------------------------------------
+# Library scan
+# --------------------------------------------------------------------------
+
+@dataclass
+class Addon:
+    key: str                 # folder name, lower-case - what presets and settings refer to
+    name: str                # folder name on disk
+    path: str                # the add-on folder (holds manifest.json)
+    root: str                # library folder it lives in
+    folder: str              # parent folder (a category in the library)
+    title: str = ""
+    creator: str = ""
+    version: str = ""
+    ctype: str = "Other"
+    package_deps: list[str] = field(default_factory=list)   # manifest "dependencies" names
+    thumbnail: str | None = None
+    mtime: float = 0.0
+    enabled: bool = False
+    link_name: str = ""
+    duplicate: bool = False
+
+    @property
+    def display(self) -> str:
+        return self.title or self.name
+
+
+@dataclass
+class CommunityItem:
+    name: str
+    path: str
+    kind: str                # managed | external | broken | folder
+    target: str | None = None
+    addon_key: str | None = None
+    title: str = ""
+    ctype: str = ""
+
+
+def read_manifest(path: str) -> dict:
+    try:
+        with open(os.path.join(lp(path), "manifest.json"), "r", encoding="utf-8-sig", errors="ignore") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def type_label(content_type: str) -> str:
+    return TYPE_LABELS.get((content_type or "").upper(), "Other" if content_type else "Other")
+
+
+def find_thumbnail(path: str) -> str | None:
+    """ContentInfo/<package>/Thumbnail.* first (what MSFS shows), then a shallow look around."""
+    ci = os.path.join(path, "ContentInfo")
+    try:
+        for d in os.scandir(lp(ci)):
+            if d.is_dir():
+                for f in os.scandir(d.path):
+                    if f.is_file() and f.name.lower().startswith("thumbnail") and \
+                            f.name.lower().endswith((".jpg", ".jpeg", ".png")):
+                        return os.path.join(ci, d.name, f.name)
+    except OSError:
+        pass
+    budget = 600
+    best = None
+    for dirpath, dirnames, filenames in os.walk(lp(path)):
+        dirnames[:] = [d for d in dirnames if not d.lower().startswith(("model", "sound", "panel", "scenery"))]
+        for fn in filenames:
+            low = fn.lower()
+            if low.startswith("thumbnail") and low.endswith((".jpg", ".jpeg", ".png")):
+                if "_small" not in low:
+                    return os.path.join(dirpath, fn).replace("\\\\?\\", "", 1)
+                best = best or os.path.join(dirpath, fn).replace("\\\\?\\", "", 1)
+        budget -= len(filenames) + 1
+        if budget <= 0:
+            break
+    return best
+
+
+def _key(name: str) -> str:
+    return name.lower()
+
+
+def scan_library(roots: list[str]) -> tuple[list[Addon], list[str]]:
+    """Every add-on in the library roots, and every category folder (for the sidebar)."""
+    addons: list[Addon] = []
+    folders: list[str] = []
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        folders.append(os.path.normpath(root))
+        stack = [os.path.normpath(root)]
+        while stack:
+            cur = stack.pop()
+            try:
+                entries = sorted(os.scandir(cur), key=lambda e: e.name.lower())
+            except OSError:
+                continue
+            for e in entries:
+                if not e.is_dir() or e.name.startswith((".", "_")) and e.name != "_":
+                    continue
+                if os.path.isfile(os.path.join(e.path, "manifest.json")):
+                    m = read_manifest(e.path)
+                    deps = [d.get("name", "") for d in m.get("dependencies", []) if isinstance(d, dict)]
+                    try:
+                        mt = os.stat(os.path.join(e.path, "manifest.json")).st_mtime
+                    except OSError:
+                        mt = 0.0
+                    addons.append(Addon(
+                        key=_key(e.name), name=e.name, path=os.path.normpath(e.path), root=os.path.normpath(root),
+                        folder=os.path.normpath(cur), title=str(m.get("title") or "").strip(),
+                        creator=str(m.get("creator") or "").strip(), version=str(m.get("package_version") or ""),
+                        ctype=type_label(str(m.get("content_type") or "")), package_deps=[d for d in deps if d],
+                        mtime=mt))
+                else:
+                    folders.append(os.path.normpath(e.path))
+                    stack.append(e.path)
+    seen: dict[str, int] = {}
+    for a in addons:
+        seen[a.key] = seen.get(a.key, 0) + 1
+    for a in addons:
+        a.duplicate = seen[a.key] > 1
+    folders.sort(key=lambda p: (norm(p)))
+    return addons, folders
+
+
+def scan_community(community: str, addons: list[Addon], roots: list[str],
+                   official: str | None = None) -> list[CommunityItem]:
+    """What's in Community (and links in the Official folder), and which add-ons are on.
+    Marks Addon.enabled in place."""
+    by_path = {norm(a.path): a for a in addons}
+    out: list[CommunityItem] = []
+    for a in addons:
+        a.enabled = False
+    if official and os.path.isdir(official):
+        try:
+            for e in os.scandir(official):
+                if is_link(e.path):
+                    t = link_target(e.path)
+                    a = by_path.get(norm(t)) if t and os.path.isdir(t) else None
+                    if a:
+                        a.enabled, a.link_name = True, e.name
+                        out.append(CommunityItem(e.name, e.path, "official", t, a.key, a.display, a.ctype))
+                    elif not t or not os.path.isdir(t):
+                        out.append(CommunityItem(e.name, e.path, "broken", t))
+        except OSError:
+            pass
+    try:
+        entries = sorted(os.scandir(community), key=lambda e: e.name.lower())
+    except OSError:
+        return out
+    for e in entries:
+        if e.name.startswith("."):
+            continue
+        if is_link(e.path):
+            t = link_target(e.path)
+            if not t or not os.path.isdir(t):
+                out.append(CommunityItem(e.name, e.path, "broken", t))
+                continue
+            a = by_path.get(norm(t))
+            if a:
+                a.enabled = True
+                a.link_name = e.name
+                out.append(CommunityItem(e.name, e.path, "managed", t, a.key, a.display, a.ctype))
+            elif any(under(t, r) for r in roots):
+                out.append(CommunityItem(e.name, e.path, "external", t))   # inside the library, not an add-on
+            else:
+                m = read_manifest(t)
+                out.append(CommunityItem(e.name, e.path, "external", t, title=str(m.get("title") or ""),
+                                         ctype=type_label(str(m.get("content_type") or ""))))
+        elif e.is_dir():
+            m = read_manifest(e.path)
+            out.append(CommunityItem(e.name, e.path, "folder", title=str(m.get("title") or ""),
+                                     ctype=type_label(str(m.get("content_type") or "")) if m else ""))
+    return out
+
+
+def folder_size(path: str) -> int:
+    total = 0
+    for dirpath, _dirs, files in os.walk(lp(path)):
+        for f in files:
+            try:
+                total += os.stat(os.path.join(dirpath, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def human_size(n: int | None) -> str:
+    if n is None:
+        return "…"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1024
+    return ""
+
+
+def free_space(path: str) -> int | None:
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return None
+
+
+# --------------------------------------------------------------------------
+# Per-add-on settings
+# --------------------------------------------------------------------------
+
+def meta(cfg: dict, key: str) -> dict:
+    return cfg["addons"].get(key, {})
+
+
+def set_meta(cfg: dict, key: str, **values) -> None:
+    m = dict(cfg["addons"].get(key, {}))
+    for k, v in values.items():
+        if v in (None, "", [], False):
+            m.pop(k, None)
+        else:
+            m[k] = v
+    if m:
+        cfg["addons"][key] = m
+    else:
+        cfg["addons"].pop(key, None)
+
+
+def link_name_for(cfg: dict, a: Addon) -> str:
+    return meta(cfg, a.key).get("link_name") or a.name
+
+
+def deps_of(cfg: dict, key: str) -> list[str]:
+    return list(meta(cfg, key).get("deps", []))
+
+
+def conflicts_of(cfg: dict, key: str) -> list[str]:
+    return list(meta(cfg, key).get("conflicts", []))
+
+
+def dependents_of(cfg: dict, key: str) -> list[str]:
+    return [k for k, m in cfg["addons"].items() if key in m.get("deps", [])]
+
+
+# --------------------------------------------------------------------------
+# Switching add-ons on and off
+# --------------------------------------------------------------------------
+
+@dataclass
+class Plan:
+    enable: list[str] = field(default_factory=list)
+    disable: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Result:
+    done_on: list[str] = field(default_factory=list)
+    done_off: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    def message(self) -> str:
+        parts = []
+        if self.done_on:
+            parts.append(f"{len(self.done_on)} on")
+        if self.done_off:
+            parts.append(f"{len(self.done_off)} off")
+        return ("Turned " + " and ".join(parts) + "." if parts else "No changes.") + \
+            (f" {len(self.errors)} couldn't be changed." if self.errors else "")
+
+
+def resolve(cfg: dict, addons: dict[str, Addon], want_on: set[str], want_off: set[str],
+            explicit: set[str] | None = None) -> Plan:
+    """Work out the full change. Dependencies come along when something turns on; add-ons set to
+    'never' stay off (unless you switched that one on yourself); add-ons that conflict with what
+    turns on go off; dependencies that nothing needs any more go off (when that setting is on)."""
+    explicit = set(explicit or ())
+    current = {k for k, a in addons.items() if a.enabled}
+    final = (current - want_off) | {k for k in want_on if k in addons}
+    switched_off = explicit & set(want_off)               # what you turned off yourself stays off
+    todo = list(final)
+    while todo:                                           # dependencies of everything on, all the way down
+        k = todo.pop()
+        for d in deps_of(cfg, k):
+            if d in addons and d not in final and d not in switched_off:
+                final.add(d)
+                todo.append(d)
+    final = {k for k in final if k in current or k in explicit or not meta(cfg, k).get("never")}
+    for k in list(final - current):                       # conflicts: what was just turned on wins
+        for c in conflicts_of(cfg, k):
+            if c in final and c not in explicit and c not in want_on:
+                final.discard(c)
+    if cfg.get("auto_disable_deps", True):
+        changed = True
+        while changed:
+            changed = False
+            for k in list(final):
+                users = [u for u in dependents_of(cfg, k) if u in addons]
+                if not users or k in want_on or meta(cfg, k).get("persistent"):
+                    continue
+                if not any(u in final for u in users) and any(u in current for u in users):
+                    final.discard(k)
+                    changed = True
+    return Plan(enable=sorted(final - current), disable=sorted(current - final))
+
+
+def dest_dir(cfg: dict, a: Addon, community: str) -> str:
+    """Where an add-on's link goes: Community, or the real Official folder for add-ons kept in the
+    custom Official library (Settings → Official folder)."""
+    off_lib, off = cfg.get("official_library"), cfg.get("official_path")
+    if cfg.get("official_enabled") and off_lib and off and under(a.path, off_lib):
+        return off
+    return community
+
+
+def apply_plan(cfg: dict, addons: dict[str, Addon], plan: Plan, community: str, progress=None) -> Result:
+    res = Result()
+    kind = cfg.get("link_type", "junction")
+    total = max(1, len(plan.enable) + len(plan.disable))
+    n = 0
+    for k in plan.disable:
+        a = addons[k]
+        try:
+            remove_link(os.path.join(dest_dir(cfg, a, community), a.link_name or link_name_for(cfg, a)))
+            a.enabled = False
+            res.done_off.append(k)
+        except OSError as e:
+            res.errors.append(f"{a.display}: {e}")
+        n += 1
+        if progress:
+            progress(n / total, f"Turning off {a.display}…")
+    for k in plan.enable:
+        a = addons[k]
+        name = link_name_for(cfg, a)
+        try:
+            create_link(os.path.join(dest_dir(cfg, a, community), name), a.path, kind)
+            a.enabled = True
+            a.link_name = name
+            res.done_on.append(k)
+        except OSError as e:
+            msg = str(e)
+            if getattr(e, "winerror", None) == 1314:
+                msg = "Windows needs administrator rights or Developer Mode for symbolic links - " \
+                      "switch Settings → Link type to Junction"
+            elif getattr(e, "winerror", None) in (1, 4390):
+                msg = "the drive doesn't support links (exFAT?) - use an NTFS drive"
+            res.errors.append(f"{a.display}: {msg}")
+        n += 1
+        if progress:
+            progress(n / total, f"Turning on {a.display}…")
+    return res
+
+
+def preset_keys(cfg: dict, addons: dict[str, Addon], preset: str) -> set[str]:
+    keys = {k for k in cfg["presets"].get(preset, []) if k in addons}
+    if cfg.get("preset_auto_new", True):
+        for f in cfg["preset_folders"].get(preset, []):
+            keys |= {k for k, a in addons.items() if under(a.path, f)}
+    return keys
+
+
+def full_folders(addons: dict[str, Addon], folders: list[str]) -> list[str]:
+    """Library folders whose add-ons are all on (for 'new add-ons join the preset')."""
+    out = []
+    for f in folders:
+        inside = [a for a in addons.values() if under(a.path, f)]
+        if inside and all(a.enabled for a in inside):
+            if not any(under(f, o) for o in out):
+                out.append(f)
+    return out
+
+
+def preset_plan(cfg: dict, addons: dict[str, Addon], preset: str, mode: str) -> tuple[set, set]:
+    """mode: replace (only the preset + always-on), add (on top of what's on), remove (turn the
+    preset's add-ons off). Returns (want_on, want_off)."""
+    keys = preset_keys(cfg, addons, preset)
+    persistent = {k for k in addons if meta(cfg, k).get("persistent")}
+    on = {k for k, a in addons.items() if a.enabled}
+    if mode == "replace":
+        return keys | persistent, on - keys - persistent
+    if mode == "add":
+        return keys, set()
+    return set(), keys - persistent
+
+
+# --------------------------------------------------------------------------
+# Library housekeeping
+# --------------------------------------------------------------------------
+
+def _rmtree(path: str) -> None:
+    def onerr(func, p, _exc):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(lp(path), onexc=onerr)
+    else:  # pragma: no cover
+        shutil.rmtree(lp(path), onerror=onerr)
+
+
+def delete_addon(cfg: dict, a: Addon, community: str) -> None:
+    if a.enabled:
+        remove_link(os.path.join(dest_dir(cfg, a, community), a.link_name or link_name_for(cfg, a)))
+    _rmtree(a.path)
+    if os.path.exists(a.path):
+        raise OSError("some files are in use - close MSFS and try again")
+
+
+def move_addon(cfg: dict, a: Addon, dest_folder: str, community: str) -> str:
+    """Move an add-on to another library folder, keeping it on if it was on."""
+    new = os.path.join(dest_folder, a.name)
+    if os.path.exists(new):
+        raise FileExistsError(f"“{a.name}” already exists in that folder")
+    was_on = a.enabled
+    link = os.path.join(dest_dir(cfg, a, community), a.link_name or link_name_for(cfg, a))
+    if was_on:
+        remove_link(link)
+    try:
+        shutil.move(lp(a.path), lp(new))
+    except OSError:
+        if was_on:
+            create_link(link, a.path, cfg.get("link_type", "junction"))
+        raise
+    if was_on:
+        moved = Addon(a.key, a.name, new, a.root, dest_folder)
+        create_link(os.path.join(dest_dir(cfg, moved, community), os.path.basename(link)), new,
+                    cfg.get("link_type", "junction"))
+    return new
+
+
+def move_into_library(item: CommunityItem, dest_folder: str, cfg: dict) -> str:
+    """Move a real folder out of Community into the library and link it back (stays on)."""
+    new = os.path.join(dest_folder, item.name)
+    if os.path.exists(new):
+        raise FileExistsError(f"“{item.name}” already exists in that library folder")
+    if cfg.get("copy_from_community"):
+        shutil.copytree(lp(item.path), lp(new))
+        _rmtree(item.path)
+    else:
+        shutil.move(lp(item.path), lp(new))
+    create_link(item.path, new, cfg.get("link_type", "junction"))
+    return new
+
+
+def move_to_community(cfg: dict, a: Addon, community: str) -> str:
+    """Take an add-on out of the library and put the real folder in Community."""
+    dest = os.path.join(dest_dir(cfg, a, community), link_name_for(cfg, a))
+    if a.enabled:
+        remove_link(os.path.join(dest_dir(cfg, a, community), a.link_name or link_name_for(cfg, a)))
+    if os.path.lexists(dest):
+        raise FileExistsError(f"“{os.path.basename(dest)}” already exists in the Community folder")
+    shutil.move(lp(a.path), lp(dest))
+    return dest
+
+
+def rename_link(cfg: dict, a: Addon, new_name: str, community: str) -> None:
+    """Change the name used for the add-on's link in Community (relinks it if it's on)."""
+    new_name = new_name.strip()
+    if a.enabled and new_name and new_name != a.link_name:
+        dest = dest_dir(cfg, a, community)
+        target = os.path.join(dest, new_name)
+        if os.path.lexists(target):
+            raise FileExistsError(f"“{new_name}” already exists in the Community folder")
+        remove_link(os.path.join(dest, a.link_name))
+        create_link(target, a.path, cfg.get("link_type", "junction"))
+        a.link_name = new_name
+    set_meta(cfg, a.key, link_name=new_name if new_name != a.name else "")
+
+
+def rekey(cfg: dict, old: str, new: str) -> None:
+    """An add-on's folder name changed: carry its settings, presets and dependencies along."""
+    if old == new:
+        return
+    if old in cfg["addons"]:
+        cfg["addons"][new] = cfg["addons"].pop(old)
+    for p, keys in cfg["presets"].items():
+        cfg["presets"][p] = [new if k == old else k for k in keys]
+    for m in cfg["addons"].values():
+        for f in ("deps", "conflicts"):
+            if old in m.get(f, []):
+                m[f] = [new if k == old else k for k in m[f]]
+
+
+def forget(cfg: dict, key: str) -> None:
+    cfg["addons"].pop(key, None)
+    for p in cfg["presets"]:
+        cfg["presets"][p] = [k for k in cfg["presets"][p] if k != key]
+    for m in cfg["addons"].values():
+        for f in ("deps", "conflicts"):
+            if key in m.get(f, []):
+                m[f] = [k for k in m[f] if k != key]
+
+
+_EPOCH_AS_FILETIME = 116444736000000000
+
+
+def write_layout(package_dir: str) -> int:
+    """Regenerate layout.json (as MSFSLayoutGenerator does). Returns the package size."""
+    content = []
+    total = 0
+    base = lp(package_dir)
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames.sort()
+        for fn in sorted(filenames):
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, base).replace("\\", "/")
+            if rel.lower() in ("layout.json", "manifest.json", "msfslayoutgenerator.exe") or fn.startswith("."):
+                continue
+            st = os.stat(full)
+            total += st.st_size
+            content.append({"path": rel, "size": st.st_size,
+                            "date": int(st.st_mtime * 10_000_000) + _EPOCH_AS_FILETIME})
+    lay = os.path.join(base, "layout.json")
+    if os.path.exists(lay):
+        shutil.copy2(lay, lay + ".bak")
+    with open(lay, "w", encoding="utf-8") as f:
+        json.dump({"content": content}, f, indent=2)
+    mpath = os.path.join(base, "manifest.json")
+    try:
+        with open(mpath, "r", encoding="utf-8-sig") as f:
+            manifest = json.load(f)
+        manifest["total_package_size"] = str(total).zfill(20)
+        with open(mpath, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2)
+    except (OSError, ValueError):
+        pass
+    return total
+
+
+# --------------------------------------------------------------------------
+# Launching MSFS 2024 (+ your companion apps)
+# --------------------------------------------------------------------------
+
+def _tasklist() -> set[str]:
+    if not IS_WINDOWS:
+        return set()
+    try:
+        out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=8,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {line.split('","')[0].strip('"').lower() for line in out.splitlines() if line}
+
+
+_sim_cache = [0.0, False]
+
+
+def sim_running(max_age: float = 3.0) -> bool:
+    if time.time() - _sim_cache[0] > max_age:
+        _sim_cache[:] = [time.time(), SIM_EXE.lower() in _tasklist()]
+    return bool(_sim_cache[1])
+
+
+def launch_sim(cfg: dict) -> None:
+    target = cfg.get("launch_target") or cfg.get("sim_version") or "MS_STORE"
+    fast = " -FastLaunch" if cfg.get("fast_launch", True) else ""
+    if target == "CUSTOM":
+        exe = cfg.get("launch_exe", "")
+        if not exe or not os.path.isfile(exe):
+            raise FileNotFoundError("Choose the program that starts MSFS 2024 in Settings → Launch")
+        subprocess.Popen([exe] + (["-FastLaunch"] if fast else []), cwd=os.path.dirname(exe))
+    elif target == "STEAM":
+        os.startfile(f"steam://run/{STEAM_APP_ID}//{fast.strip()}/")  # type: ignore[attr-defined]
+    else:
+        subprocess.Popen(f'cmd /C start "" {STORE_APP}{fast}', shell=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def launch_in_background(cfg: dict, status=None) -> None:
+    try:
+        launch_sim(cfg)
+        if status:
+            status("MSFS 2024 is starting…")
+    except OSError as e:
+        if status:
+            status(f"Couldn't start MSFS 2024: {e}")
+
+
+def official_candidates(community: str) -> list[str]:
+    parent = os.path.dirname(os.path.normpath(community or "."))
+    return [p for p in (os.path.join(parent, "Official", "OneStore"), os.path.join(parent, "Official", "Steam"))
+            if os.path.isdir(p)]
