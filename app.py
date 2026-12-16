@@ -34,6 +34,7 @@ ROW_H = 44
 ALL, ON, OFF, ALWAYS, DUPES, COMMUNITY, FIXER, DEPS = "all", "on", "off", "always", "dupes", "community", "fixer", "deps"
 FOLDER, PRESET = "folder:", "preset:"
 
+IN_C, OUT_C = "In Community", "Not in Community"
 SORTS = {"name": "Name", "recent": "Recently added", "size": "Size", "type": "Type"}
 
 
@@ -145,6 +146,8 @@ class App:
         self.warned_sim = False
         self.scan_token = 0
         self.items: list = []
+        self.pos: list = []
+        self.folded_groups: set[str] = set()
 
         self.c.bind("<Configure>", self._on_configure)
         self.root.bind("<Configure>", self._on_root_configure, add="+")
@@ -381,7 +384,7 @@ class App:
             if preset_keys is not None and a.key not in preset_keys:
                 continue
             if v in (ALL, ALWAYS, DUPES) or v.startswith(FOLDER) or v.startswith(PRESET):
-                if self.state_filter == "On" and not a.enabled or self.state_filter == "Off" and a.enabled:
+                if self.state_filter == IN_C and not a.enabled or self.state_filter == OUT_C and a.enabled:
                     continue
             if self.pick and self.pick.get("only") and a.key not in self.pick["chosen"]:
                 continue
@@ -461,8 +464,8 @@ class App:
         n_dupes = sum(a.duplicate for a in self.addons)
         rows.append(("head", "LIBRARY"))
         rows.append(("item", "All Add-ons", ALL, str(len(self.addons)), 0, "layers"))
-        rows.append(("item", "Turned On", ON, str(n_on), 0, "link"))
-        rows.append(("item", "Turned Off", OFF, str(len(self.addons) - n_on), 0, "link_off"))
+        rows.append(("item", IN_C, ON, str(n_on), 0, "link"))
+        rows.append(("item", OUT_C, OFF, str(len(self.addons) - n_on), 0, "link_off"))
         if n_always:
             rows.append(("item", "Always On", ALWAYS, str(n_always), 0, "pin"))
         if n_dupes:
@@ -633,7 +636,7 @@ class App:
         v = self.view
         if self.pick:
             return self.pick["title"]
-        return {ALL: "All Add-ons", ON: "Turned On", OFF: "Turned Off", ALWAYS: "Always On", DUPES: "Same Name",
+        return {ALL: "All Add-ons", ON: IN_C, OFF: OUT_C, ALWAYS: "Always On", DUPES: "Same Name",
                 COMMUNITY: "Community Folder", FIXER: "Conflict Fixer", DEPS: "Dependencies"}.get(v) or (
             v[len(PRESET):] if v.startswith(PRESET) else
             (self.cfg["root_captions"].get(v[len(FOLDER):]) or os.path.basename(v[len(FOLDER):].rstrip("\\/"))))
@@ -727,7 +730,7 @@ class App:
         y = s(100)
         x = self.gx
         if self.view in (ALL, ALWAYS, DUPES) or self.view.startswith(FOLDER) or self.view.startswith(PRESET):
-            x = self._chip_row(x, y, ["All", "On", "Off"], self.state_filter, self.set_state_filter)
+            x = self._chip_row(x, y, ["All", IN_C, OUT_C], self.state_filter, self.set_state_filter)
         x = self._dropdown(x, y, "Type", self.type_filter, ["Any"] + core.TYPE_FILTERS, self.set_type_filter)
         if self.cfg["tags"]:
             x = self._dropdown(x, y, "Tag", self.tag_filter, ["Any"] + sorted(self.cfg["tags"]), self.set_tag_filter)
@@ -748,8 +751,8 @@ class App:
             if v.startswith(FOLDER):
                 path = v[len(FOLDER):]
                 xr = self._bar_button(xr, "", lambda: self.folder_menu(path, xr), icon_name="more", width=40)
-            xr = self._bar_button(xr, "Turn All Off", lambda: self.bulk(False))
-            self._bar_button(xr, "Turn All On", lambda: self.bulk(True))
+            xr = self._bar_button(xr, "Remove All", lambda: self.bulk(False))
+            self._bar_button(xr, "Add All to Community", lambda: self.bulk(True))
 
     def _build_pick_bar(self):
         s, k = self.kit.s, self.kit
@@ -887,12 +890,12 @@ class App:
             self.kind = self.cfg.get("view", "grid")
             total = len(self.addons)
             on = sum(a.enabled for a in self.items)
-            count_txt = f"{len(self.items)} add-ons · {on} on" + (f" · of {total}" if len(self.items) != total else "")
+            count_txt = f"{len(self.items)} add-ons  ·  {on} in Community  ·  {len(self.items) - on} not" + \
+                (f"  ·  of {total}" if len(self.items) != total else "")
         try:
             self.c.itemconfigure(self.count_item, text=count_txt if self.roots() or not self.is_addon_view() else "")
         except tk.TclError:
             pass
-        W, _ = self.size()
         k = self.kit
         if self.kind in ("grid", "gallery"):
             mn, gap = (CARD_MIN, CARD_GAP) if self.kind == "grid" else (TILE_MIN, TILE_GAP)
@@ -909,29 +912,84 @@ class App:
         else:
             self.cols, self.gap = 1, 0
             self.item_h = s(ROW_H) + s(6) if self.kind != "deps" else s(62)
-        rows = -(-len(self.items) // self.cols)
-        self.content_h = rows * self.item_h + s(20)
+        # Positions: add-on views are split into "In Community" and "Not in Community" sections
+        # (each can be folded), so what's loaded and what isn't is never mixed together.
+        groups = [(None, self.items)]
+        if self.is_addon_view() and not self.pick and self.state_filter == "All" and self.view not in (ON, OFF):
+            on = [a for a in self.items if a.enabled]
+            off = [a for a in self.items if not a.enabled]
+            groups = [(("hdr", IN_C, len(on)), on), (("hdr", OUT_C, len(off)), off)]
+        self.pos = []
+        y = 0
+        hdr_h = s(46)
+        for hdr, items in groups:
+            if hdr:
+                self.pos.append((hdr, self.gx, y))
+                y += hdr_h
+                if hdr[1] in self.folded_groups or not items:
+                    if not items:
+                        y += s(8)
+                    continue
+            for i, it in enumerate(items):
+                r, col = divmod(i, self.cols)
+                x = self.gx + col * (s(self.cw) + self.gap) if self.kind in ("grid", "gallery") else self.gx
+                self.pos.append((it, x, y + r * self.item_h))
+            y += -(-len(items) // self.cols) * self.item_h + (s(10) if hdr else 0)
+        self.content_h = y + s(20)
         self._clamp_scroll()
         self.render_visible()
 
     def render_visible(self):
         self.c.delete("grid")
-        s = self.kit.s
         W, H = self.size()
         if not self.items:
             self._empty_state()
             self._restack()
             return
-        first = max(0, int(self.scroll_y // self.item_h) - 1) * self.cols
-        last = min(len(self.items), (int((self.scroll_y + H - self.content_top) // self.item_h) + 2) * self.cols)
         draw = {"grid": self._card, "gallery": self._tile, "list": self._row, "community": self._comm_row,
                 "fixer": self._fixer_row, "deps": self._deps_row}[self.kind]
-        for i in range(first, last):
-            r, col = divmod(i, self.cols)
-            x = self.gx + col * (s(self.cw) + self.gap) if self.kind in ("grid", "gallery") else self.gx
-            y = self.content_top + r * self.item_h - self.scroll_y
-            draw(self.items[i], x, y)
+        lo, hi = self.scroll_y - self.item_h, self.scroll_y + H - self.content_top + self.item_h
+        for it, x, y in self.pos:
+            if y < lo or y > hi:
+                continue
+            yy = self.content_top + y - self.scroll_y
+            if isinstance(it, tuple) and it and it[0] == "hdr":
+                self._group_header(it, yy)
+            else:
+                draw(it, x, yy)
         self._restack()
+
+    def _group_header(self, hdr, y):
+        s, k = self.kit.s, self.kit
+        _, label, n = hdr
+        on = label == IN_C
+        tags = ("grid", k.tag("hdr"))
+        folded = label in self.folded_groups
+        col = GREEN if on else (142, 142, 150)
+        chev = k.photo(("ico", "chevron" if folded else "chevron_down", 13, col),
+                       lambda: icon("chevron" if folded else "chevron_down", s(13), col))
+        cy = y + s(20)
+        self.c.create_image(self.gx + s(4), cy, anchor="w", image=chev, tags=tags)
+        dot = k.photo(("kdot", col), lambda: rounded(s(10), s(10), s(5), (*col, 255)))
+        self.c.create_image(self.gx + s(24), cy, anchor="w", image=dot, tags=tags)
+        t = self.c.create_text(self.gx + s(42), cy, anchor="w", text=label.upper(), fill=rgb_hex(col) if on else TEXT2,
+                               font=k.font(12, "bold"), tags=tags)
+        bb = self.c.bbox(t)
+        hint = "MSFS loads these" if on else "Not loaded by MSFS"
+        self.c.create_text(bb[2] + s(10), cy, anchor="w", text=f"{n}   ·   {hint}", fill=TEXT3, font=k.font(12),
+                           tags=tags)
+        self.c.create_line(self.gx, y + s(38), self.gx + self.gw, y + s(38), fill="#2E5E3A" if on else "#38383C",
+                           tags=tags)
+        hit = self.c.create_rectangle(self.gx, y, self.gx + self.gw, y + s(36), outline="", fill="", tags=tags)
+        for it in self.c.find_withtag(tags[1]):
+            self.c.tag_bind(it, "<Button-1>", lambda e, l=label: self.toggle_group(l))
+        self.c.tag_bind(tags[1], "<Enter>", lambda e: self.c.configure(cursor="hand2"))
+        self.c.tag_bind(tags[1], "<Leave>", lambda e: self.c.configure(cursor=""))
+        self.c.tag_lower(hit, t)
+
+    def toggle_group(self, label):
+        self.folded_groups.symmetric_difference_update({label})
+        self.render_content(keep_scroll=True)
 
     def _empty_state(self):
         s, k = self.kit.s, self.kit
@@ -1045,8 +1103,12 @@ class App:
         tag, hit = k.tag("card"), k.tag("hit")
         tags = ("grid", tag)
         cw, th, ch = self.cw, self.th, self.ch
-        bg, normal = self.panel(x, y, cw, ch, 16, tags + (hit,), 18, 36, (16, 80, 8))
-        hover = k.photo(("glass", cw, ch, 16, 30, 70), lambda: glass(s(cw), s(ch), s(16), 30, 70)[0])
+        on = a.enabled and not self.pick
+        tint = GREEN if on else (255, 255, 255)
+        bg, normal = self.panel(x, y, cw, ch, 16, tags + (hit,), 30 if on else 18, 90 if on else 36, (16, 80, 8),
+                                tint=tint)
+        hover = k.photo(("glass", cw, ch, 16, 30, 70, on), lambda: glass(s(cw), s(ch), s(16), 44 if on else 30,
+                                                                         110 if on else 70, tint)[0])
         k.bind(tag, "<Enter>", lambda e: self.c.itemconfigure(bg, image=hover))
         k.bind(tag, "<Leave>", lambda e: self.c.itemconfigure(bg, image=normal))
         self._thumb(a, x + s(12), y + s(12), cw - 24, th, tags + (hit,))
@@ -1075,8 +1137,10 @@ class App:
         by = y + s(ch) - s(44)
         self._addon_switch(a, x + s(14), by + s(1), tags)
         if not self.pick:
-            self.c.create_text(x + s(68), by + s(15), anchor="w", text="On" if a.enabled else "Off",
-                               fill=TEXT if a.enabled else TEXT3, font=k.font(12.5, kind="semibold"), tags=tags + (hit,))
+            lf = k.font(12, kind="semibold")
+            self.c.create_text(x + s(68), by + s(15), anchor="w",
+                               text=k.truncate(IN_C if a.enabled else OUT_C, lf, s(cw - 68 - 90)),
+                               fill="#7CE495" if a.enabled else TEXT3, font=lf, tags=tags + (hit,))
             Button(k, x + s(cw - 12 - 34 - 6 - 34), by, 34, 30, "", "glass", icon_name="folder", icon_size=14,
                    command=lambda: open_in_explorer(a.path), tags=tags)
             Button(k, x + s(cw - 12 - 34), by, 34, 30, "", "glass", icon_name="more", icon_size=14,
@@ -1092,8 +1156,12 @@ class App:
         tag, hit = k.tag("tile"), k.tag("hit")
         tags = ("grid", tag)
         cw, th, ch = self.cw, self.th, self.ch
-        bg, normal = self.panel(x, y, cw, ch, 14, tags + (hit,), 16, 32, (12, 70, 6))
-        hover = k.photo(("glass", cw, ch, 14, 30, 70), lambda: glass(s(cw), s(ch), s(14), 30, 70)[0])
+        on = a.enabled and not self.pick
+        tint = GREEN if on else (255, 255, 255)
+        bg, normal = self.panel(x, y, cw, ch, 14, tags + (hit,), 30 if on else 16, 90 if on else 32, (12, 70, 6),
+                                tint=tint)
+        hover = k.photo(("glass", cw, ch, 14, 30, 70, on), lambda: glass(s(cw), s(ch), s(14), 44 if on else 30,
+                                                                         110 if on else 70, tint)[0])
         k.bind(tag, "<Enter>", lambda e: self.c.itemconfigure(bg, image=hover))
         k.bind(tag, "<Leave>", lambda e: self.c.itemconfigure(bg, image=normal))
         self._thumb(a, x + s(8), y + s(8), cw - 16, th, tags + (hit,))
@@ -1102,8 +1170,8 @@ class App:
                            text=k.truncate(self.caption(a), nf, s(cw - 20)), fill=TEXT, font=nf, tags=tags + (hit,))
         self._addon_switch(a, x + s(10), y + s(th + 38), tags)
         if not self.pick:
-            self.c.create_text(x + s(64), y + s(th + 52), anchor="w", text=a.ctype, fill=TEXT3,
-                               font=k.font(11), tags=tags + (hit,))
+            self.c.create_text(x + s(64), y + s(th + 52), anchor="w", text=IN_C if a.enabled else a.ctype,
+                               fill="#7CE495" if a.enabled else TEXT3, font=k.font(11), tags=tags + (hit,))
         self._hit(hit, a)
 
     def list_columns(self):
@@ -1112,8 +1180,8 @@ class App:
         x = self.gx + s(14)
         W = self.gx + self.gw
         cols = [("", x, 50, None), ("Name", x + s(62), 0, "name")]
-        right = [("Type", 96, "type"), ("Version", 80, None), ("Size", 86, "size"), ("Folder", 170, None),
-                 ("", 80, None)]
+        right = [("Status", 150, None), ("Type", 96, "type"), ("Version", 76, None), ("Size", 80, "size"),
+                 ("Folder", 160, None), ("", 80, None)]
         xr = W - s(10)
         placed = []
         for t, w, key in reversed(right):
@@ -1123,14 +1191,30 @@ class App:
         cols[1] = ("Name", x + s(62), name_w, "name")
         return cols + list(reversed(placed))
 
+    def _status_pill(self, a, x, cy, tags):
+        s, k = self.kit.s, self.kit
+        f = k.font(11.5, kind="semibold")
+        if a.enabled:
+            w = int(f.measure(IN_C) / k.scale) + 30
+            img = k.photo(("statpill", True, w), lambda: rounded(s(w), s(24), s(12), (*GREEN, 50), (*GREEN, 150)))
+            self.c.create_image(x, cy, anchor="w", image=img, tags=tags)
+            d = k.photo(("kdot", GREEN), lambda: rounded(s(10), s(10), s(5), (*GREEN, 255)))
+            self.c.create_image(x + s(9), cy, anchor="w", image=d, tags=tags)
+            self.c.create_text(x + s(24), cy, anchor="w", text=IN_C, fill="#7CE495", font=f, tags=tags)
+        else:
+            self.c.create_text(x + s(2), cy, anchor="w", text=OUT_C, fill=TEXT3, font=k.font(11.5), tags=tags)
+
     def _row(self, a, x, y):
         s, k = self.kit.s, self.kit
         tag, hit = k.tag("row"), k.tag("hit")
         tags = ("grid", tag)
         w = self.gw
-        bg, normal = self.panel(self.gx, y, w / k.scale, ROW_H, 11, tags + (hit,), 12, 24, (8, 40, 3),
-                                slot="rowbg")
-        hover = k.photo(("glass", w, ROW_H, 30), lambda: glass(w, s(ROW_H), s(11), 28, 60)[0], slot="rowhover")
+        on = a.enabled and not self.pick
+        tint = GREEN if on else (255, 255, 255)
+        bg, normal = self.panel(self.gx, y, w / k.scale, ROW_H, 11, tags + (hit,), 30 if on else 12, 60 if on else 24,
+                                (8, 40, 3), slot="rowbg-on" if on else "rowbg", tint=tint)
+        hover = k.photo(("glass", w, ROW_H, 30, on), lambda: glass(w, s(ROW_H), s(11), 44 if on else 28, 80 if on else 60,
+                                                                   tint)[0], slot="rowhover-on" if on else "rowhover")
         k.bind(tag, "<Enter>", lambda e: self.c.itemconfigure(bg, image=hover))
         k.bind(tag, "<Leave>", lambda e: self.c.itemconfigure(bg, image=normal))
         cols = self.list_columns()
@@ -1139,8 +1223,8 @@ class App:
         name = self.caption(a)
         nf = k.font(13, kind="semibold")
         nx = cols[1][1]
-        tx = self.c.create_text(nx, cy - s(7), anchor="w", text=k.truncate(name, nf, s(cols[1][2]) * 0.62), fill=TEXT,
-                                font=nf, tags=tags + (hit,))
+        tx = self.c.create_text(nx, cy - s(7), anchor="w", text=k.truncate(name, nf, s(cols[1][2]) * 0.62),
+                                fill=TEXT if a.enabled or self.pick else "#C9C9D1", font=nf, tags=tags + (hit,))
         bb = self.c.bbox(tx)
         self._tag_dots(a, bb[2] + s(8), cy - s(16), nx + s(cols[1][2]), tags + (hit,))
         sub = a.creator or a.name
@@ -1153,6 +1237,8 @@ class App:
         vals = {"Type": a.ctype, "Version": a.version, "Size": core.human_size(self.size_of(a)),
                 "Folder": "" if folder == "." else folder.replace("\\", " › ")}
         for t, cx, cw, _key in cols[2:]:
+            if t == "Status" and not self.pick:
+                self._status_pill(a, cx, cy, tags + (hit,))
             if t in vals:
                 self.c.create_text(cx, cy, anchor="w", text=k.truncate(vals[t], k.font(12), s(cw - 10)),
                                    fill=TEXT2, font=k.font(12), tags=tags + (hit,))
@@ -1245,15 +1331,15 @@ class App:
         Button(k, self.gx + self.gw - s(92), y + s(13), 80, 30, "Edit", "glass", font=k.font(12, kind="semibold"),
                command=lambda: self.open_addon(a), tags=tags)
 
-    def panel(self, x, y, w, h, r, tags, fill_a, border_a, shadow_spec, slot=None):
+    def panel(self, x, y, w, h, r, tags, fill_a, border_a, shadow_spec, slot=None, tint=(255, 255, 255)):
         s, k = self.kit.s, self.kit
         blur, alpha, dy = shadow_spec
         sh = k.photo(("shadow", w, int(h), r, shadow_spec), lambda: shadow(s(w), s(h), s(r), s(blur), alpha, s(dy))[0],
                      slot=slot and slot + "-shadow")
         pad = (sh.width() - s(w)) // 2
         self.c.create_image(x - pad, y - pad, anchor="nw", image=sh, tags=tags, state="disabled")
-        body = k.photo(("glass", w, int(h), r, fill_a, border_a), lambda: glass(s(w), s(h), s(r), fill_a, border_a)[0],
-                       slot=slot)
+        body = k.photo(("glass", w, int(h), r, fill_a, border_a, tuple(tint)),
+                       lambda: glass(s(w), s(h), s(r), fill_a, border_a, tuple(tint))[0], slot=slot)
         return self.c.create_image(x, y, anchor="nw", image=body, tags=tags), body
 
     def _restack(self):
@@ -1411,8 +1497,9 @@ class App:
             self.change(keys, set(), explicit=set())
         else:
             keys = {k for k in keys if not self.m(k).get("persistent")}
-            self.confirm(f"Turn off {len(keys)} add-ons?", "Every add-on shown here will be turned off (Always-on "
-                         "add-ons stay on). Nothing is deleted.", "Turn Off", lambda: self.change(set(), keys))
+            self.confirm(f"Remove {len(keys)} add-ons from Community?", "Every add-on shown here is taken out of the "
+                         "Community folder (Always-on add-ons stay). They stay in your library - nothing is deleted.",
+                         "Remove", lambda: self.change(set(), keys))
 
     def all_off(self):
         keys = {a.key for a in self.addons if a.enabled and not self.m(a).get("persistent")}
@@ -1677,7 +1764,7 @@ class App:
             else:
                 self.set_status(f"layout.json regenerated for {self.caption(a)} ({core.human_size(r)}).")
         self.confirm("Regenerate layout.json?", f"Rebuilds the file list MSFS reads for {self.caption(a)} - useful "
-                     "after you've changed files inside it. The old file is kept as layout.json.bak.",
+                     "after you've changed files inside it.",
                      "Regenerate", lambda: (self.set_status("Regenerating layout.json…"), self.bg(work, done)))
 
     def delete_addon(self, a):
@@ -1894,7 +1981,7 @@ class App:
         self._sim_guard(lambda: self.confirm(
             f"Rename {len(items)} {what}{'s' if len(items) != 1 else ''}?",
             f"Each chosen add-on gets its own name for the {what} (e.g. modelLib_<addon>.bgl) and its layout.json is "
-            "updated. A backup of every layout.json is kept next to it. Close MSFS first.", "Rename", go))
+            "updated. Close MSFS first.", "Rename", go))
 
     # ================================================== launch
     def launch(self):

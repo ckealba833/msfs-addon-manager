@@ -77,7 +77,8 @@ DEFAULT_CONFIG = {
     "auto_disable_deps": True,    # turn dependencies off again when nothing enabled needs them
     "warn_sim_running": True,
     "close_after_launch": False,
-    "view": "grid",               # grid | list
+    "view": "list",               # list | grid | gallery
+    "layout_v2": False,           # list view became the default (moves older settings over once)
     "last_view": "all",
     "collapsed": [],              # library folders folded up in the sidebar
     "sizes": {},                  # path -> [mtime, bytes] cache
@@ -107,6 +108,8 @@ def load_config() -> dict:
             cfg.update({k: v for k, v in data.items() if k in DEFAULT_CONFIG})
     except (OSError, ValueError):
         pass
+    if not cfg.get("layout_v2"):
+        cfg["view"], cfg["layout_v2"] = "list", True
     for k in ("presets", "addons", "tags", "sizes", "root_captions", "folder_colors", "preset_folders",
               "preset_lists"):
         if not isinstance(cfg.get(k), dict):
@@ -781,10 +784,7 @@ def write_layout(package_dir: str) -> int:
             total += st.st_size
             content.append({"path": rel, "size": st.st_size,
                             "date": int(st.st_mtime * 10_000_000) + _EPOCH_AS_FILETIME})
-    lay = os.path.join(base, "layout.json")
-    if os.path.exists(lay):
-        shutil.copy2(lay, lay + ".bak")
-    with open(lay, "w", encoding="utf-8") as f:
+    with open(os.path.join(base, "layout.json"), "w", encoding="utf-8") as f:
         json.dump({"content": content}, f, indent=2)
     mpath = os.path.join(base, "manifest.json")
     try:

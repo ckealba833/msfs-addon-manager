@@ -34,7 +34,7 @@ change and published on this repository's **Releases** page as "Latest build". T
 - **Tags** with colours, shown on cards and usable as a filter.
 - **Details:** name shown, link name in Community, your description and web page, tags, presets,
   dependencies. Open folder or manifest, move to another folder (stays on), move into Community,
-  regenerate `layout.json` (old one kept as `layout.json.bak`), delete.
+  regenerate `layout.json`, delete.
 - **Folders:** colour, sidebar name for library folders, new folder, delete empty folder.
 - **Community Folder view:** links made here, links from other tools, broken links (remove one or
   all), real folders (**Move to Library…** moves them into your library and links them back, so they
@@ -43,8 +43,8 @@ change and published on this repository's **Releases** page as "Latest build". T
   their links go into the real `Official\OneStore` / `Official\Steam` folder.
 - **Conflict Fixer:** finds scenery add-ons that ship a `modelLib.bgl` file or `MaterialLibs` folder
   with the same name at the same place (MSFS loads only one, so the other loses objects or
-  materials). Renames the chosen copies and updates each `layout.json` (backups kept; skipped when a
-  `bglindex.out` is present).
+  materials). Renames the chosen copies and updates each `layout.json` (skipped when a `bglindex.out`
+  is present).
 - **Launch MSFS:** Microsoft Store, Steam or your own program, with fast launch; optionally pick a
   preset first. Warns before switching add-ons while MSFS is running.
 - **Backup** of your settings (presets, tags, dependencies, captions) - by hand or automatically.

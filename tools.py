@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import time
 from dataclasses import dataclass, field
 
@@ -65,7 +64,7 @@ def scan_conflicts(addons: list[core.Addon], target: str, folder_mode: bool) -> 
     return out
 
 
-def fix_conflicts(items: list[Conflict], folder_mode: bool, backup: bool = True) -> list[str]:
+def fix_conflicts(items: list[Conflict], folder_mode: bool) -> list[str]:
     """Give each add-on's copy a unique name and update its layout.json. Returns a log."""
     log = []
     for c in items:
@@ -80,8 +79,6 @@ def fix_conflicts(items: list[Conflict], folder_mode: bool, backup: bool = True)
         new_rel = os.path.relpath(new_full, c.addon_path).replace("\\", "/")
         layout = os.path.join(c.addon_path, "layout.json")
         try:
-            if backup and os.path.exists(layout):
-                shutil.copy2(lp(layout), lp(layout) + time.strftime(".%Y%m%d-%H%M%S.bak"))
             os.rename(lp(full), lp(new_full))
         except OSError as e:
             log.append(f"FAIL  {c.addon}: {e} (nothing changed)")
