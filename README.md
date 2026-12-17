@@ -16,6 +16,11 @@ change and published on this repository's **Releases** page as "Latest build". T
 
 ## What it does
 
+- **Types:** the sidebar sorts every add-on by type (Aircraft, Livery, Scenery, Library, Utility,
+  Other) from its own manifest.
+- **Sources:** each add-ons folder is shown with its own folders, or set to **By type** - then it's
+  just a source: its folders stay out of the sidebar and its add-ons appear under Types
+  (asked when you add a folder; change it in Settings → Library).
 - **Library:** one or more add-on folders with any sub-folders you like. Every folder with a
   `manifest.json` is an add-on. Cards (with thumbnails), list (sortable columns) or gallery view;
   search, filters for on/off, type and tag, sort by name, recently added, size or type.

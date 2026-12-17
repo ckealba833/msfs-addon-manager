@@ -34,6 +34,9 @@ NAME_MIN = 260            # the list never squeezes an add-on's name below this
 # views
 ALL, ON, OFF, ALWAYS, DUPES, COMMUNITY, FIXER, DEPS = "all", "on", "off", "always", "dupes", "community", "fixer", "deps"
 MISSING = "missing"
+TYPE = "type:"
+TYPE_ICONS = {"Aircraft": "plane", "Livery": "tag", "Scenery": "pin", "Library": "box", "Utility": "gear",
+              "Other": "layers"}
 LM_PURPLE = (191, 90, 242)
 FOLDER, PRESET = "folder:", "preset:"
 
@@ -470,11 +473,13 @@ class App:
                 continue
             if v == MISSING and a.key not in self.problems:
                 continue
+            if v.startswith(TYPE) and (a.ctype if a.ctype in core.TYPE_FILTERS else "Other") != v[len(TYPE):]:
+                continue
             if v.startswith(FOLDER) and not core.under(a.path, v[len(FOLDER):]):
                 continue
             if preset_keys is not None and a.key not in preset_keys:
                 continue
-            if v in (ALL, ALWAYS, DUPES, MISSING) or v.startswith(FOLDER) or v.startswith(PRESET):
+            if v in (ALL, ALWAYS, DUPES, MISSING) or v.startswith((FOLDER, PRESET, TYPE)):
                 if self.state_filter == IN_C and not a.enabled or self.state_filter == OUT_C and a.enabled:
                     continue
             if self.pick and self.pick.get("only") and a.key not in self.pick["chosen"]:
@@ -564,7 +569,20 @@ class App:
             rows.append(("item", "Same Name", DUPES, str(n_dupes), 0, "warn"))
         if self.problems:
             rows.append(("item", "Missing Dependencies", MISSING, str(len(self.problems)), 0, "warn"))
-        if self.folders:
+        shown = [a for a in self.addons if self.cfg.get("show_hidden") or not self.m(a).get("hidden")]
+        by_type = {}
+        for a in shown:
+            t = a.ctype if a.ctype in core.TYPE_FILTERS else "Other"
+            by_type.setdefault(t, []).append(a)
+        if by_type:
+            rows.append(("head", "TYPES"))
+            for t in core.TYPE_FILTERS:
+                if t in by_type:
+                    n_on = sum(a.enabled for a in by_type[t])
+                    rows.append(("item", t, TYPE + t, f"{n_on}/{len(by_type[t])}", 0, TYPE_ICONS[t]))
+        flat = [r for r in self.cfg.get("flat_roots", [])]
+        side_folders = [f for f in self.folders if not any(core.under(f, r) for r in flat)]
+        if side_folders:
             rows.append(("head", "FOLDERS"))
             collapsed = set(self.cfg.get("collapsed", []))
             counts = {}
@@ -572,7 +590,7 @@ class App:
                 inside = [a for a in self.addons if core.under(a.path, f)]
                 counts[f] = (sum(a.enabled for a in inside), len(inside))
             roots = self.roots()
-            for f in self.folders:
+            for f in side_folders:
                 root = next((r for r in roots if core.under(f, r)), None)
                 if root is None:
                     continue
@@ -741,7 +759,7 @@ class App:
         return {ALL: "All Add-ons", ON: IN_C, OFF: OUT_C, ALWAYS: "Always On", DUPES: "Same Name",
                 MISSING: "Missing Dependencies",
                 COMMUNITY: "Community Folder", FIXER: "Conflict Fixer", DEPS: "Dependencies"}.get(v) or (
-            v[len(PRESET):] if v.startswith(PRESET) else
+            v[len(PRESET):] if v.startswith(PRESET) else v[len(TYPE):] if v.startswith(TYPE) else
             (self.cfg["root_captions"].get(v[len(FOLDER):]) or
              ("MSFS Livery Manager" if self.is_lm_root(v[len(FOLDER):]) else
               os.path.basename(v[len(FOLDER):].rstrip("\\/")))))
@@ -852,7 +870,7 @@ class App:
         y = s(100)
         v = self.view
         W, _ = self.size()
-        state_chips = v in (ALL, ALWAYS, DUPES) or v.startswith(FOLDER) or v.startswith(PRESET)
+        state_chips = v in (ALL, ALWAYS, DUPES, MISSING) or v.startswith((FOLDER, PRESET, TYPE))
         if v.startswith(PRESET):
             name = v[len(PRESET):]
             full = [("Apply Preset", "check"), ("Add On Top", None), ("Turn Off", None), ("Edit", None), ("", "more")]
@@ -1585,6 +1603,14 @@ class App:
         self.save()
         self.rebuild(keep_scroll=True)
 
+    def folder_label(self, a) -> str:
+        """Where an add-on lives, as shown on rows and cards: its folder path inside the library, or just
+        the source folder's name for folders set to 'By type'."""
+        if any(core.norm(a.root) == core.norm(r) for r in self.cfg.get("flat_roots", [])):
+            return os.path.basename(a.root.rstrip("\\/")) or a.root
+        rel = os.path.relpath(a.folder, a.root)
+        return "" if rel == "." else rel.replace("\\", " › ").replace("/", " › ")
+
     def dep_name(self, key):
         a = self.by_key.get(key)
         return self.caption(a) if a else key
@@ -1689,8 +1715,7 @@ class App:
         self.c.create_text(x + s(14), ty + s(42), anchor="nw", text=k.truncate(self._sub(a), k.font(12), s(cw - 28)),
                            fill=rgb_hex(BLUE_TEXT), font=k.font(12), tags=tags + (hit,))
         nx = self._tag_dots(a, x + s(14), ty + s(64), x + s(cw - 14), tags + (hit,))
-        folder = os.path.relpath(a.folder, a.root)
-        folder = "" if folder == "." else folder.replace("\\", " › ").replace("/", " › ")
+        folder = self.folder_label(a)
         sz = self.size_of(a)
         info = "  ·  ".join([p for p in (folder, core.human_size(sz) if sz is not None else "") if p])
         if nx > x + s(14):
@@ -1842,9 +1867,8 @@ class App:
         self.c.create_text(nx, cy + s(9), anchor="w", text=k.truncate("  ·  ".join([sub] + marks), k.font(11),
                                                                        s(cols[1][2])),
                            fill=TEXT3, font=k.font(11), tags=tags + (hit,))
-        folder = os.path.relpath(a.folder, a.root)
         vals = {"Type": a.ctype, "Version": a.version, "Size": core.human_size(self.size_of(a)),
-                "Folder": "" if folder == "." else folder.replace("\\", " › ")}
+                "Folder": self.folder_label(a)}
         for t, cx, cw, _key in cols[2:]:
             if (t == "Status" or (not t and cw == 30)) and not self.pick:
                 self._status_pill(a, cx, cy, tags + (hit,))
@@ -2573,7 +2597,27 @@ class App:
         if d not in self.cfg["library_roots"]:
             self.cfg["library_roots"].append(d)
             self.save()
-        self.refresh()
+        self.ask_root_style(d, lambda: self.refresh())
+
+    def ask_root_style(self, path, then=None, flat_list=None):
+        """Ask how a new add-ons folder shows in the sidebar: its own folders, or sorted by type only."""
+        lst = flat_list if flat_list is not None else self.cfg["flat_roots"]
+
+        def pick(flat):
+            if flat and path not in lst:
+                lst.append(path)
+            elif not flat and path in lst:
+                lst.remove(path)
+            if flat_list is None:
+                self.save()
+            if then:
+                then()
+        name = os.path.basename(path.rstrip("\\/")) or path
+        self.confirm(f"How should “{name}” show in the sidebar?",
+                     "Show its folders: its sub-folders are listed under FOLDERS, as you sorted them.\n\n"
+                     "Sort by type: it's just a source - its add-ons appear under TYPES (Aircraft, Scenery, "
+                     "Livery…) and its folders stay out of the sidebar.\n\nYou can change this in Settings → Library.",
+                     "Sort by Type", lambda: pick(True), cancel_text="Show Its Folders", on_cancel=lambda: pick(False))
 
     # ================================================== fixer
     def set_fixer_mode(self, label):

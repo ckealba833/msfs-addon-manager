@@ -24,7 +24,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 APP_NAME = "MSFS Addon Manager"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 APP_AUTHOR = "Ridgeback"
 
 IS_WINDOWS = os.name == "nt"
@@ -81,6 +81,7 @@ DEFAULT_CONFIG = {
     "layout_v2": False,           # list view became the default (moves older settings over once)
     "clean_saved": None,          # Clean Community: the add-ons to put back on Restore (None = not cleaned)
     "auto_refresh": True,         # rescan when folders change in Explorer
+    "flat_roots": [],             # library folders shown by type only (their sub-folders stay out of the sidebar)
     "lm_auto_link": True,         # new MSFS Livery Manager packages go into Community by themselves
     "lm_seen": None,              # Livery Manager packages already seen (None = first run)
     "last_view": "all",
@@ -118,7 +119,7 @@ def load_config() -> dict:
               "preset_lists"):
         if not isinstance(cfg.get(k), dict):
             cfg[k] = {}
-    for k in ("library_roots", "memory", "collapsed"):
+    for k in ("library_roots", "memory", "collapsed", "flat_roots"):
         if not isinstance(cfg.get(k), list):
             cfg[k] = []
     return cfg
