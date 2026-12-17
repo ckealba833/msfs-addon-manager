@@ -102,6 +102,13 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 - **Fast with big libraries:** manifests are read once and re-read only when they change, liveries are
   rescanned only when their folders change (Refresh / F5 always rescans everything), and thumbnails
   are kept ready-made in `%APPDATA%\MSFS Addon Manager\thumbs`.
+- **First-launch setup:** seven short steps - MSFS version and Community folder, add-ons folders and how
+  the sidebar shows them, moving add-ons already in Community into your library, livery install folders,
+  launching (fast launch is off by default), warnings, updates and backups, then a summary. **Settings →
+  General → Run Setup Again…** repeats it.
+- **Updates:** the app checks GitHub for a newer build when it starts (Settings → Updates, or ⋯ → Check for
+  Updates…), shows what's new, downloads it in the background and installs it when the app restarts.
+  Each build is stamped with its commit, so this works while the version number stays the same.
 - **Launch MSFS:** Microsoft Store, Steam or your own program, with fast launch; optionally pick a
   preset first. Warns before switching add-ons while MSFS is running.
 - **Backup** of your settings (presets, tags, dependencies, captions) - by hand or automatically.

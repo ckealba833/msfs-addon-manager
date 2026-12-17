@@ -20,7 +20,9 @@ import stat
 import subprocess
 import sys
 import threading
+import tempfile
 import time
+import urllib.request
 import zipfile
 from dataclasses import dataclass, field
 
@@ -103,7 +105,9 @@ DEFAULT_CONFIG = {
     "memory": [],                 # "Save selection" slot
     "launch_target": "",          # "" = follow sim_version | STEAM | MS_STORE | CUSTOM
     "launch_exe": "",             # custom launcher
-    "fast_launch": True,
+    "fast_launch": False,         # -FastLaunch (skips the intro videos)
+    "setup_done": False,          # the first-launch setup was finished
+    "check_updates": True,        # look for a new build on GitHub when the app starts
     "launch_preset": "",          # preset applied before launch ("" = keep current)
     "ask_preset_on_launch": True, # show the launch sheet (pick a preset) before starting MSFS
     "sort": "name",               # name | recent | size
@@ -153,6 +157,9 @@ def load_config() -> dict:
             data = json.load(f)
         if isinstance(data, dict):
             cfg.update({k: v for k, v in data.items() if k in DEFAULT_CONFIG})
+            if "setup_done" not in data:   # settings from before the setup existed: once only
+                cfg["fast_launch"] = False                       # now off by default
+                cfg["setup_done"] = bool(cfg.get("community_path") and cfg.get("library_roots"))
             # 2.1 and older: folders set to "By type" one by one -> types for the whole sidebar
             if "sidebar_mode" not in data and data.get("flat_roots"):
                 cfg["sidebar_mode"] = "types"
@@ -1019,7 +1026,7 @@ def sim_running(max_age: float = 3.0) -> bool:
 
 def launch_sim(cfg: dict) -> None:
     target = cfg.get("launch_target") or cfg.get("sim_version") or "MS_STORE"
-    fast = " -FastLaunch" if cfg.get("fast_launch", True) else ""
+    fast = " -FastLaunch" if cfg.get("fast_launch") else ""
     if target == "CUSTOM":
         exe = cfg.get("launch_exe", "")
         if not exe or not os.path.isfile(exe):
@@ -1046,3 +1053,110 @@ def official_candidates(community: str) -> list[str]:
     parent = os.path.dirname(os.path.normpath(community or "."))
     return [p for p in (os.path.join(parent, "Official", "OneStore"), os.path.join(parent, "Official", "Steam"))
             if os.path.isdir(p)]
+
+
+# --------------------------------------------------------------------------
+# Updates (from the newest release on GitHub)
+# --------------------------------------------------------------------------
+
+REPO = "ckealba833/msfs-addon-manager"
+RELEASE_API = f"https://api.github.com/repos/{REPO}/releases/latest"
+
+
+def build_stamp() -> tuple[str, str]:
+    """(commit, date) this exe was built from - written by the GitHub build. ("", "") when run from source."""
+    try:
+        import build_info  # noqa: PLC0415
+        return getattr(build_info, "BUILD", ""), getattr(build_info, "BUILT", "")
+    except ImportError:
+        return "", ""
+
+
+def is_frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+def _get_json(url: str, timeout: float = 10) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}",
+                                               "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed https URL
+        return json.loads(r.read().decode("utf-8"))
+
+
+def check_update(timeout: float = 10) -> dict | None:
+    """The newest release, if it's a different build from this one: {commit, date, notes, url, size}.
+    None when this is the newest. Raises OSError / ValueError when GitHub can't be reached."""
+    data = _get_json(RELEASE_API, timeout)
+    body = str(data.get("body") or "")
+    m = re.search(r"commit ([0-9a-f]{7,40})", body)
+    asset = next((a for a in data.get("assets", []) if str(a.get("name", "")).lower().endswith(".exe")), None)
+    if not m or not asset:
+        return None
+    commit = m.group(1)[:7]
+    if commit == build_stamp()[0][:7]:
+        return None
+    notes = re.search(r"What's new: (.+)", body)
+    date = re.search(r" on (\d{4}-\d\d-\d\d[^.]*)\.", body)
+    return {"commit": commit, "date": date.group(1) if date else str(data.get("published_at") or "")[:10],
+            "notes": notes.group(1).strip() if notes else "", "url": asset.get("browser_download_url"),
+            "size": int(asset.get("size") or 0)}
+
+
+def download_update(info: dict, progress=None) -> str:
+    """Download the new exe next to the temp folder. Returns its path. progress(fraction)."""
+    folder = os.path.join(tempfile.gettempdir(), f"{APP_NAME} update")
+    os.makedirs(folder, exist_ok=True)
+    dest = os.path.join(folder, f"{APP_NAME}.exe")
+    part = dest + ".part"
+    req = urllib.request.Request(info["url"], headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+    with urllib.request.urlopen(req, timeout=30) as r, open(part, "wb") as f:  # noqa: S310
+        total = int(r.headers.get("Content-Length") or info.get("size") or 0)
+        got = 0
+        while True:
+            chunk = r.read(256 * 1024)
+            if not chunk:
+                break
+            f.write(chunk)
+            got += len(chunk)
+            if progress and total:
+                progress(min(1.0, got / total))
+    if info.get("size") and os.path.getsize(part) != info["size"]:
+        os.remove(part)
+        raise OSError("The download was incomplete - try again.")
+    os.replace(part, dest)
+    return dest
+
+
+def install_update(new_exe: str) -> None:
+    """Replace this exe with new_exe once the app has closed, then start it again. Runs a tiny script
+    that waits for the app to exit (the running exe can't be overwritten), swaps the file and relaunches."""
+    if not (IS_WINDOWS and is_frozen()):
+        raise OSError("Updates are installed by the Windows app (not when running from source).")
+    current = sys.executable
+    script = os.path.join(os.path.dirname(new_exe), "finish-update.cmd")
+    pid = os.getpid()
+    with open(script, "w", encoding="utf-8") as f:
+        f.write(f"""@echo off
+set "NEW={new_exe}"
+set "OLD={current}"
+set n=0
+:wait
+tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul
+if errorlevel 1 goto swap
+timeout /t 1 /nobreak >nul
+goto wait
+:swap
+move /y "%NEW%" "%OLD%" >nul 2>&1
+if not errorlevel 1 goto launch
+set /a n+=1
+if %n% geq 60 goto launch
+timeout /t 1 /nobreak >nul
+goto swap
+:launch
+start "" "%OLD%"
+(goto) 2>nul & del "%~f0"
+""")
+    env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")   # the new exe unpacks itself fresh
+    subprocess.Popen(["cmd", "/c", script], env=env, close_fds=True,
+                     creationflags=0x08000000 | 0x00000200)     # no window, own process group
+

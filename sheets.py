@@ -15,7 +15,7 @@ from PIL import ImageDraw, ImageTk
 
 import core
 import livery_core as lcore
-from kit import (BLUE_TEXT, GREEN, TEXT, TEXT2, TEXT3, Button, Toggle, app_badge, hex_rgb,
+from kit import (ACCENT, BLUE_TEXT, GREEN, ORANGE, TEXT, TEXT2, TEXT3, Button, Toggle, hex_rgb,
                  open_in_explorer, rgb_hex, rounded, round_thumb)
 from kit import Popover, Progress, icon
 from kit import Sheet as _BaseSheet
@@ -207,76 +207,454 @@ class FolderPickSheet(Sheet):
 # ======================================================================
 
 class WelcomeSheet(Sheet):
-    def __init__(self, app):
-        super().__init__(app, 500, 430, closable=False)
-        self.step1()
+    """First-launch setup: seven short steps, each one changeable later in Settings."""
+    W, H = 620, 560
+    STEPS = ["MSFS 2024", "Add-ons", "Community", "Liveries", "Launch", "Safety", "Done"]
+    BACKUPS = [(0, "Off"), (1, "Daily"), (7, "Weekly"), (30, "Monthly")]
 
-    def clear(self):
-        for e in self.entries:
-            e.destroy()
-        self.entries = []
-        ids = self.c.find_withtag(self.tag)
-        for i in ids[2:]:          # keep the dim layer and the panel
-            self.c.delete(i)
+    def __init__(self, app):
+        super().__init__(app, self.W, self.H, closable=False)
+        c = app.cfg
+        self.body = self.kit.tag("body")
+        self.v = {k: c.get(k) for k in ("sim_version", "community_path", "sidebar_mode", "install_path",
+                                        "separate_install_folders", "launch_target", "launch_exe", "fast_launch",
+                                        "ask_preset_on_launch", "close_after_launch", "warn_sim_running",
+                                        "backup_days", "backup_dir", "check_updates")}
+        self.v["install_paths"] = dict(c.get("install_paths") or {})
+        self.v["library_roots"] = list(c.get("library_roots") or [])
+        if not self.v["community_path"]:
+            path, found = core.detect_community("")
+            if path:
+                self.v.update(community_path=path, sim_version=found)
+        self.v["sim_version"] = self.v["sim_version"] or "MS_STORE"
+        self.imported = bool(c.get("install_path") or c.get("separate_install_folders"))
+        self.moving = False
+        self.moved_note = ""
+        self.step = 0
+        self._draw()
+
+    # ---- helpers (everything drawn per step carries self.body)
+    def T(self):
+        return (self.tag, self.body)
+
+    def txt(self, x, y, t, size=13, color=TEXT, **kw):
+        kw.setdefault("anchor", "nw")
+        return self.c.create_text(self.X(x), self.Y(y), text=t, fill=color, font=self.kit.font(
+            size, kind=kw.pop("kind", "text")), width=self.kit.s(kw.pop("width")) if "width" in kw else 0,
+            tags=self.T(), **kw)
+
+    def btn(self, x, y, w, label, cmd, style="glass", h=32, **kw):
+        return Button(self.kit, self.X(x), self.Y(y), w, h, label, style, command=cmd, radius=9,
+                      font=self.kit.font(12.5, kind="semibold"), tags=self.T(), **kw)
+
+    def grp(self, x, y, w, h):
+        s = self.kit.s
+        img = self.kit.photo(("grp", w, h), lambda: rounded(s(w), s(h), s(12), (255, 255, 255, 14),
+                                                          (255, 255, 255, 22), sheen=False))
+        self.c.create_image(self.X(x), self.Y(y), anchor="nw", image=img, tags=self.T())
+
+    def line(self, y):
+        self.c.create_line(self.X(44), self.Y(y), self.X(self.W - 44), self.Y(y), fill="#45454A", tags=self.T())
+
+    def seg(self, x, y, w, opts, cur, pick):
+        s = self.kit.s
+        img = self.kit.photo(("seg", w, 34), lambda: rounded(s(w), s(34), s(9), (255, 255, 255, 16),
+                                                             (255, 255, 255, 26)))
+        self.c.create_image(self.X(x), self.Y(y), anchor="nw", image=img, tags=self.T())
+        cw = (w - 8) / len(opts)
+        for i, (val, label) in enumerate(opts):
+            Button(self.kit, self.X(x + 4 + i * cw), self.Y(y + 4), cw, 26, label, "chip_on" if cur == val else "chip",
+                   radius=7, font=self.kit.font(12.5, kind="semibold"), command=lambda vv=val: pick(vv),
+                   tags=self.T())
+
+    def switch(self, y, key, label, detail=""):
+        W = self.W
+        self.txt(44, y + 2, label, 13, kind="semibold")
+        if detail:
+            self.txt(44, y + 22, detail, 11.5, TEXT3, width=W - 88 - 70)
+        Toggle(self.kit, self.X(W - 44 - 46), self.Y(y), bool(self.v.get(key)),
+               lambda val: self.v.__setitem__(key, val), tags=self.T())
+
+    def path_row(self, y, label, path, change, reset=None, empty="Not set"):
+        """A labelled path with Change… (and Reset) - inside a group box."""
+        W = self.W
+        self.txt(44, y + 9, label, 13, kind="semibold")
+        shown = path.replace("\\", "/") if path else empty
+        font, width = self.kit.font(11.5), self.kit.s(W - 88 - (180 if reset else 110))
+        if font.measure(shown) > width:
+            while shown and font.measure("…" + shown) > width:
+                shown = shown[1:]
+            shown = "…" + shown
+        self.txt(44, y + 29, shown, 11.5, TEXT3 if path else rgb_hex(ORANGE))
+        self.btn(W - 44 - 96, y + 11, 96, "Change…", change, h=30)
+        if reset:
+            self.btn(W - 44 - 96 - 8 - 64, y + 11, 64, "Reset", reset, "plain", h=30)
+
+    def set(self, key, val):
+        self.v[key] = val
+        self._draw()
+
+    def ask_dir(self, title, initial=None):
+        d = filedialog.askdirectory(parent=self.app.root, title=title, initialdir=initial or None)
+        return os.path.normpath(d) if d else None
+
+    # ---- frame
+    def _draw(self):
+        self.c.delete(self.body)
+        W, H, k, s = self.W, self.H, self.kit, self.kit.s
+        n = len(self.STEPS)
+        # progress dots
+        for i in range(n):
+            col = ACCENT if i == self.step else ((120, 120, 130) if i < self.step else (70, 70, 76))
+            d = k.photo(("sdot", col, i == self.step), lambda col=col, cur=(i == self.step): rounded(
+                s(22 if cur else 8), s(8), s(4), (*col, 255)))
+            self.c.create_image(self.X(28 + i * 16 + (0 if i <= self.step else 14)), self.Y(30), anchor="w", image=d,
+                                tags=self.T())
+        self.txt(W - 28, 24, f"Step {self.step + 1} of {n} · {self.STEPS[self.step]}", 11.5, TEXT3, anchor="ne")
+        getattr(self, f"_s{self.step}")()
+        # footer
+        last = self.step == n - 1
+        if self.step:
+            self.btn(28, H - 58, 90, "Back", self._back, "plain", h=36)
+        if 0 < self.step < n - 1:
+            self.btn(W - 28 - 120 - 10 - 80, H - 58, 80, "Skip", self._next, "plain", h=36)
+        self.btn(W - 28 - 120, H - 58, 120, "Finish" if last else "Next", self._finish if last else self._next,
+                 "primary", h=36)
 
     def head(self, title, msg):
-        s = self.kit.s
-        badge = self.kit.photo(("badge", 64), lambda: app_badge(s(64)))
-        self.c.create_image(self.X(250), self.Y(66), image=badge, tags=(self.tag,))
-        self.text(250, 112, title, 20, kind="semibold", anchor="n")
-        self.text(250, 144, msg, 13, TEXT2, anchor="n", width=420, justify="center")
+        self.txt(28, 58, title, 22, kind="semibold")
+        self.txt(28, 92, msg, 12.5, TEXT2, width=self.W - 56)
 
-    def step1(self):
-        cfg = self.app.cfg
-        if cfg.get("community_path"):
-            self.step2()
+    def _back(self):
+        if not self.moving:
+            self.step -= 1
+            if self.step == 2 and not self._community_folders():
+                self.step -= 1
+            self._draw()
+
+    def _next(self):
+        if self.moving:
             return
-        self.head("Welcome to MSFS Addon Manager", "Which version of MSFS 2024 do you have?\n"
-                                                     "This is used to find your Community folder.")
-        self.button(70, 222, 360, 40, "Microsoft Store / Xbox App", "primary", command=lambda: self.pick("MS_STORE"))
-        self.button(70, 272, 360, 40, "Steam", "glass", command=lambda: self.pick("STEAM"))
-        self.button(70, 322, 360, 40, "Choose Community folder…", "plain", command=lambda: self.pick("CUSTOM"))
+        if self.step == 0 and not (self.v.get("community_path") and os.path.isdir(self.v["community_path"])):
+            self.app.alert("Community folder needed", "Pick your MSFS 2024 Community folder to go on.")
+            return
+        if self.step == 1:
+            self._commit()          # so Community can be checked and add-ons moved into the library
+        self.step += 1
+        if self.step == 2 and not self._community_folders():
+            self.step += 1          # nothing real in Community - skip that step
+        self._draw()
 
-    def pick(self, version):
-        path = None
-        if version != "CUSTOM":
-            path, _ = core.detect_community(version)
-        if not path:
-            path = filedialog.askdirectory(parent=self.app.root, title="Select your MSFS 2024 Community folder")
-            if not path:
-                return
-        self.app.cfg.update(sim_version=version, community_path=os.path.normpath(path))
+    def _commit(self):
+        cfg = self.app.cfg
+        for k_, val in self.v.items():
+            cfg[k_] = val
         self.app.save()
-        self.clear()
-        self.step2()
 
-    def step2(self):
-        self.head("Where are your add-ons?", "Keep your add-ons in a folder of your own (sub-folders are fine). "
-                  "Switching one on links it into Community - nothing is copied.")
-        self.button(70, 232, 360, 40, "Choose Add-ons Folder…", "primary", command=self.choose)
-        self.text(250, 290, "Already have add-ons in Community? After this, open\nTools → Community Folder and use "
-                  "“Move to Library…”.", 12, TEXT3, anchor="n", justify="center", width=420)
-        self.button(70, 352, 360, 40, "Later", "plain", command=self.done)
+    def _finish(self):
+        if self.moving:
+            return
+        self._commit()
+        if self.v.get("backup_days") and self.v.get("backup_dir"):
+            os.makedirs(self.v["backup_dir"], exist_ok=True)
+        self.app.cfg["setup_done"] = True
+        self.app.save()
+        self.close()
+        self.app.refresh(full=True, keep_scroll=False)
 
-    def choose(self):
-        d = filedialog.askdirectory(parent=self.app.root, title="Choose the folder that holds your add-ons")
+    # ---- 1  MSFS 2024 + Community
+    def _s0(self):
+        W = self.W
+        self.head("Welcome to MSFS Addon Manager", "Let's set it up - it takes a minute, and everything can be "
+                  "changed later in Settings. First: which MSFS 2024 do you have?")
+        self.seg(28, 140, W - 56, [("MS_STORE", "Microsoft Store / Xbox"), ("STEAM", "Steam"),
+                                   ("CUSTOM", "Somewhere else")], self.v["sim_version"], self._pick_version)
+        self.grp(28, 192, W - 56, 58)
+        self.path_row(192, "Community folder", self.v.get("community_path"), self._change_comm,
+                      empty="Not found - click Change… to pick it")
+        self.txt(28, 266, "Add-ons are switched on by linking them into this folder - nothing is copied.", 11.5, TEXT3,
+                 width=W - 56)
+
+    def _pick_version(self, val):
+        self.v["sim_version"] = val
+        if val != "CUSTOM":
+            path, _ = core.detect_community(val)
+            if path:
+                self.v["community_path"] = path
+        self._draw()
+
+    def _change_comm(self):
+        d = self.ask_dir("Select your MSFS 2024 Community folder", self.v.get("community_path"))
+        if d:
+            self.set("community_path", d)
+
+    # ---- 2  add-ons folders + sidebar
+    def _s1(self):
+        W = self.W
+        self.head("Where are your add-ons?", "Keep your add-ons in folders of your own (sub-folders are fine). "
+                  "Adding one to Community links it there.")
+        roots = self.v["library_roots"]
+        rows = max(1, min(4, len(roots)))
+        self.grp(28, 140, W - 56, rows * 46 + 8)
+        if not roots:
+            self.txt(44, 158, "No folder yet.", 12.5, TEXT3)
+        for i, r in enumerate(roots[:4]):
+            ry = 144 + i * 46
+            if i:
+                self.line(ry)
+            name = os.path.basename(r.rstrip("\\/")) or r
+            self.txt(44, ry + 6, self.kit.truncate(name, self.kit.font(13), self.kit.s(W - 88 - 110)), 13,
+                     kind="semibold")
+            self.txt(44, ry + 24, self.kit.truncate(r.replace("\\", "/"), self.kit.font(11), self.kit.s(W - 88 - 110)),
+                     11, TEXT3)
+            self.btn(W - 44 - 90, ry + 8, 90, "Remove", lambda rr=r: self._remove_root(rr), "plain", h=30)
+        y = 140 + rows * 46 + 20
+        self.btn(28, y, 150, "Add Folder…", self._add_root, "primary" if not roots else "glass")
+        if len(roots) > 4:
+            self.txt(190, y + 8, f"+ {len(roots) - 4} more", 12, TEXT3)
+        y += 58
+        self.txt(28, y, "SHOW ADD-ONS IN THE SIDEBAR BY", 10.5, TEXT3, kind="semibold")
+        self.seg(28, y + 18, W - 56, [("folders", "Your folders"), ("types", "Type (Aircraft, Scenery…)")],
+                 self.v.get("sidebar_mode") or "folders", lambda val: self.set("sidebar_mode", val))
+
+    def _add_root(self):
+        d = self.ask_dir("Choose a folder that holds your add-ons")
         if not d:
             return
-        d = os.path.normpath(d)
-        comm = self.app.cfg.get("community_path", "")
+        comm = self.v.get("community_path") or ""
         if comm and (core.under(d, comm) or core.under(comm, d)):
             self.app.alert("Not the Community folder", "Pick a separate folder - the manager links add-ons from it "
                            "into Community.")
             return
-        if d not in self.app.cfg["library_roots"]:
-            self.app.cfg["library_roots"].append(d)
-        self.app.save()
-        self.close()
-        self.app.refresh(keep_scroll=False)
+        if any(core.under(d, r) or core.under(r, d) for r in self.v["library_roots"]):
+            self.app.alert("Already included", "That folder is inside (or contains) one you've added.")
+            return
+        self.v["library_roots"].append(d)
+        self._draw()
 
-    def done(self):
-        self.close()
-        self.app.refresh(keep_scroll=False)
+    def _remove_root(self, r):
+        self.v["library_roots"].remove(r)
+        self._draw()
+
+    # ---- 3  real folders in Community
+    def _community_folders(self):
+        comm = self.v.get("community_path")
+        if not comm or not os.path.isdir(comm) or not self.v["library_roots"]:
+            return []
+        try:
+            return [i for i in core.scan_community(comm, [], self.v["library_roots"]) if i.kind == "folder"]
+        except OSError:
+            return []
+
+    def _s2(self):
+        W = self.W
+        items = self._community_folders()
+        n = len(items)
+        self.head("Add-ons already in Community", f"{n} add-on{'s are' if n != 1 else ' is'} sitting in Community as "
+                  "real folders. Move them into your library so the app can switch them - they stay in the sim "
+                  "(a link takes their place).")
+        self.grp(28, 150, W - 56, min(5, n) * 30 + 12)
+        for i, it in enumerate(items[:5]):
+            self.txt(44, 158 + i * 30, self.kit.truncate(it.title or it.name, self.kit.font(12.5),
+                                                         self.kit.s(W - 88)), 12.5)
+        y = 150 + min(5, n) * 30 + 12 + 8
+        if n > 5:
+            self.txt(28, y, f"+ {n - 5} more", 12, TEXT3)
+            y += 22
+        roots = self.v["library_roots"]
+        self.txt(28, y + 8, "Move them into", 12.5, TEXT2)
+        self.dest = getattr(self, "dest", None) if getattr(self, "dest", None) in roots else roots[0]
+        if len(roots) > 1:
+            self.seg(140, y, W - 168, [(r, os.path.basename(r.rstrip("\\/")) or r) for r in roots[:3]], self.dest,
+                     self._set_dest)
+        else:
+            self.txt(140, y + 8, self.kit.truncate(roots[0].replace("\\", "/"), self.kit.font(12.5),
+                                                   self.kit.s(W - 168)), 12.5)
+        y += 50
+        if self.moved_note:
+            self.txt(28, y, self.moved_note, 12.5, rgb_hex(GREEN), width=W - 56)
+        else:
+            self.btn(28, y, 220, "Moving…" if self.moving else f"Move {n} Into My Library", self._move_all, "primary")
+            self.txt(260, y + 8, "Close MSFS first.", 11.5, TEXT3)
+
+    def _set_dest(self, r):
+        self.dest = r
+        self._draw()
+
+    def _move_all(self):
+        if self.moving:
+            return
+        items, dest, cfg = self._community_folders(), self.dest, self.app.cfg
+        self.moving = True
+        self._draw()
+
+        def work():
+            done, errs = 0, []
+            for it in items:
+                try:
+                    core.move_into_library(it, dest, cfg)
+                    done += 1
+                except Exception as e:  # noqa: BLE001
+                    errs.append(f"{it.name}: {e}")
+            return done, errs
+
+        def finished(r):
+            self.moving = False
+            done, errs = r if isinstance(r, tuple) else (0, [str(r)])
+            self.moved_note = f"Moved {done} add-on{'s' if done != 1 else ''} into your library - they stay in the sim."
+            if errs:
+                self.moved_note += f" {len(errs)} couldn't be moved (see Tools → Community Folder)."
+            if self in self.app.sheets:
+                self._draw()
+        self.app.bg(work, finished)
+
+    # ---- 4  liveries
+    def _s3(self):
+        W = self.W
+        self.head("Liveries", "Where should liveries you install go? A folder outside Community is linked into it "
+                  "automatically." + ("  Brought over from MSFS Livery Manager." if self.imported else ""))
+        sep = bool(self.v.get("separate_install_folders"))
+        mode = "separate" if sep else ("own" if self.v.get("install_path") else "community")
+        self.seg(28, 140, W - 56, [("community", "Community folder"), ("own", "A folder of my own"),
+                                   ("separate", "A folder per developer")], mode, self._liv_mode)
+        rows = list(lcore.DEVELOPERS) if sep else ([None] if mode == "own" else [])
+        if rows:
+            self.grp(28, 190, W - 56, 58 * len(rows))
+            for i, row in enumerate(rows):
+                ry = 190 + i * 58
+                if i:
+                    self.line(ry)
+                path = (self.v["install_paths"].get(row) if row else self.v.get("install_path")) or ""
+                self.path_row(ry, f"{lcore.developer_name(row)} liveries" if row else "Install liveries to",
+                              path, lambda r=row: self._liv_dir(r),
+                              reset=(lambda r=row: self._liv_set(r, "")) if row else None,
+                              empty="Community folder")
+        else:
+            self.txt(28, 196, "Liveries go straight into Community. You can change this any time in Settings → "
+                     "Liveries.", 12, TEXT3, width=W - 56)
+
+    def _liv_mode(self, mode):
+        if mode == "community":
+            self.v.update(separate_install_folders=False, install_path="")
+        elif mode == "own":
+            self.v["separate_install_folders"] = False
+            if not self.v.get("install_path"):
+                self._liv_dir(None)
+                return
+        else:
+            self.v["separate_install_folders"] = True
+            if not self.v["install_paths"] and self.v.get("install_path"):
+                self.v["install_paths"] = {d: self.v["install_path"] for d in lcore.DEVELOPERS}
+        self._draw()
+
+    def _liv_dir(self, row):
+        d = self.ask_dir(f"Install {lcore.developer_name(row)} liveries to…" if row else "Install liveries to…")
+        if d:
+            self._liv_set(row, d)
+        else:
+            self._draw()
+
+    def _liv_set(self, row, path):
+        comm = self.v.get("community_path") or ""
+        if path and comm and core.norm(path) == core.norm(comm):
+            path = ""
+        if row:
+            p = dict(self.v["install_paths"])
+            p.pop(row, None) if not path else p.__setitem__(row, path)
+            self.v["install_paths"] = p
+        else:
+            self.v["install_path"] = path
+        self._draw()
+
+    # ---- 5  launch
+    def _s4(self):
+        W = self.W
+        self.head("Launching MSFS", "The Launch MSFS button can start the sim for you - with a preset applied first "
+                  "if you like.")
+        self.seg(28, 140, W - 56, [("", "Same as my version"), ("STEAM", "Steam"), ("MS_STORE", "Microsoft Store"),
+                                   ("CUSTOM", "My own program")], self.v.get("launch_target") or "",
+                 lambda val: self.set("launch_target", val))
+        y = 190
+        if self.v.get("launch_target") == "CUSTOM":
+            self.grp(28, y, W - 56, 58)
+            self.path_row(y, "Program", self.v.get("launch_exe"), self._pick_exe)
+            y += 72
+        self.grp(28, y, W - 56, 3 * 54)
+        rows = (("fast_launch", "Fast launch", "Skip the intro videos (-FastLaunch)"),
+                ("ask_preset_on_launch", "Choose a preset before launch", "Shows the preset list when you click Launch"),
+                ("close_after_launch", "Close Addon Manager after launch", ""))
+        for i, (key, label, detail) in enumerate(rows):
+            if i:
+                self.line(y + i * 54)
+            self.switch(y + i * 54 + 9, key, label, detail)
+
+    def _pick_exe(self):
+        f = filedialog.askopenfilename(parent=self.app.root, title="Choose the program that starts MSFS 2024",
+                                       filetypes=[("Programs", "*.exe"), ("All files", "*.*")])
+        if f:
+            self.set("launch_exe", os.path.normpath(f))
+
+    # ---- 6  safety
+    def _s5(self):
+        W = self.W
+        self.head("Safety & updates", "A few things that keep your setup safe and current.")
+        self.grp(28, 130, W - 56, 2 * 54)
+        self.switch(139, "warn_sim_running", "Warn if MSFS is running",
+                    "Switching add-ons while the sim runs can break your flight")
+        self.line(184)
+        self.switch(193, "check_updates", "Check for updates when the app starts",
+                    "Offers new builds from GitHub - installed when you say so")
+        self.txt(28, 256, "AUTOMATIC SETTINGS BACKUP", 10.5, TEXT3, kind="semibold")
+        self.txt(28, 272, "Presets, tags, dependencies and folders - not the add-ons themselves.", 11.5, TEXT3)
+        days = int(self.v.get("backup_days") or 0)
+        self.seg(28, 294, W - 56, self.BACKUPS, days if days in dict(self.BACKUPS) else 7, self._set_backup)
+        if days:
+            if not self.v.get("backup_dir"):
+                self.v["backup_dir"] = os.path.join(os.path.expanduser("~"), "Documents", "MSFS Addon Manager Backups")
+            self.grp(28, 344, W - 56, 58)
+            self.path_row(344, "Backup folder", self.v.get("backup_dir"), self._backup_dir)
+
+    def _set_backup(self, days):
+        self.set("backup_days", days)
+
+    def _backup_dir(self):
+        d = self.ask_dir("Choose a backup folder", self.v.get("backup_dir"))
+        if d:
+            self.set("backup_dir", d)
+
+    # ---- 7  summary
+    def _s6(self):
+        W, v = self.W, self.v
+
+        def where(p):
+            return "Community folder" if not p else p.replace("\\", "/")
+        n_roots = len(v["library_roots"])
+        if v.get("separate_install_folders"):
+            liv = "A folder per developer"
+        else:
+            liv = where(v.get("install_path"))
+        launch = {"": "Same as my version", "STEAM": "Steam", "MS_STORE": "Microsoft Store",
+                  "CUSTOM": "My own program"}.get(v.get("launch_target") or "", "")
+        rows = [("MSFS 2024", {"MS_STORE": "Microsoft Store / Xbox", "STEAM": "Steam"}.get(v["sim_version"], "Custom")),
+                ("Community", where(v.get("community_path"))),
+                ("Add-ons", f"{n_roots} folder{'s' if n_roots != 1 else ''}" if n_roots else "None yet - add one in Settings"),
+                ("Sidebar", "Your folders" if (v.get("sidebar_mode") or "folders") == "folders" else "By type"),
+                ("Liveries", liv),
+                ("Launch", launch + (" · fast launch" if v.get("fast_launch") else "")),
+                ("MSFS running", "Warn me" if v.get("warn_sim_running") else "Don't warn"),
+                ("Updates", "Check when the app starts" if v.get("check_updates") else "Only when I ask"),
+                ("Backups", dict(self.BACKUPS).get(int(v.get("backup_days") or 0), "Off"))]
+        self.head("You're all set", "Here's how it's set up. Everything can be changed in Settings.")
+        self.grp(28, 130, W - 56, len(rows) * 34 + 12)
+        for i, (k_, val) in enumerate(rows):
+            y = 140 + i * 34
+            self.txt(44, y + 4, k_, 12.5, TEXT3)
+            self.txt(170, y + 4, self.kit.truncate(val, self.kit.font(12.5), self.kit.s(W - 170 - 44)), 12.5)
+        self.btn(28 + 100, self.H - 58, 140, "Open Settings", self._open_settings, h=36)
+
+    def _open_settings(self):
+        self._finish()
+        self.app.open_settings()
 
 
 # ======================================================================
@@ -814,7 +1192,7 @@ class LaunchSheet(Sheet):
 
 class SettingsSheet(Sheet):
     W = 680
-    TABS = ["General", "Library", "Liveries", "Aircraft Folders", "Launch", "Backup"]
+    TABS = ["General", "Library", "Liveries", "Aircraft Folders", "Launch", "Backup", "Updates"]
 
     def __init__(self, app):
         H = min(640, int(app.size()[1] / app.kit.scale) - 40)
@@ -825,7 +1203,7 @@ class SettingsSheet(Sheet):
                                         "warn_sim_running", "copy_from_community", "hide_empty_folders",
                                         "preset_auto_new", "launch_target", "launch_exe", "fast_launch",
                                         "ask_preset_on_launch", "close_after_launch", "backup_dir", "backup_days",
-                                        "auto_refresh", "show_all_aircraft", "install_path",
+                                        "auto_refresh", "show_all_aircraft", "install_path", "check_updates",
                                         "separate_install_folders")}
         self.v["install_paths"] = dict(c.get("install_paths") or {})
         self.folder_values: dict[str, str] = {}      # typed aircraft folder names, kept while switching tabs
@@ -872,7 +1250,8 @@ class SettingsSheet(Sheet):
                    command=lambda tt=t: self._set_tab(tt), tags=(self.tag, self.tabs_tag))
             x += w + 6
         {"General": self._general, "Library": self._library, "Launch": self._launch,
-         "Backup": self._backup, "Liveries": self._liveries, "Aircraft Folders": self._aircraft_folders}[self.tab](110)
+         "Backup": self._backup, "Liveries": self._liveries, "Aircraft Folders": self._aircraft_folders,
+         "Updates": self._updates}[self.tab](110)
 
     def _set_tab(self, t):
         if t != self.tab:
@@ -963,6 +1342,25 @@ class SettingsSheet(Sheet):
                 self.c.create_line(self.X(44), self.Y(y + i * 54), self.X(W - 44), self.Y(y + i * 54), fill="#45454A",
                                    tags=self.T())
             self.switch(44, y + i * 54 + 9, W - 88, key, label, detail)
+        self.btn(28, self.H - 58, 170, "Run Setup Again…", self._rerun_setup)
+
+    def _updates(self, y):
+        W = self.W
+        self.group(28, y, W - 56, 58)
+        self.switch(44, y + 9, W - 88, "check_updates", "Check for updates when the app starts",
+                    "Looks for a newer build on GitHub and offers to install it")
+        y += 80
+        b, when = core.build_stamp()
+        self.sec(28, y, "This version")
+        self.txt(28, y + 20, f"MSFS Addon Manager {core.APP_VERSION}" + (f" · build {b} · {when}" if b else
+                 " · running from source"), 12.5, TEXT2, width=W - 56)
+        self.btn(28, y + 50, 170, "Check Now", lambda: (self.close(), self.app.check_updates(manual=True)), "primary")
+        self.txt(28, y + 104, "Updates download in the background and are installed when the app restarts. "
+                 "Your settings, presets and liveries stay as they are.", 11.5, TEXT3, width=W - 56)
+
+    def _rerun_setup(self):
+        self.close()                     # unsaved changes here are dropped; setup starts from what's saved
+        WelcomeSheet(self.app)
 
     def _library(self, y):
         W = self.W

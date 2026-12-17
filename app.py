@@ -112,6 +112,9 @@ class App(LiveryMixin):
                     pass
         self.root = Root()                  # Tk window with drag & drop (when tkdnd loads)
         self.root.title(core.APP_NAME)
+        self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.update_file: str | None = None      # a downloaded update, installed when the app closes
+        self.update_busy = False
         self.root.configure(bg="#1C1C1E")
         try:
             self.root.iconbitmap(resource_path("icon.ico"))
@@ -308,6 +311,91 @@ class App(LiveryMixin):
 
     def mainloop(self):
         self.root.mainloop()
+
+    def quit(self):
+        if self.update_file:                     # "Later": finish the update now that the app closes
+            try:
+                core.install_update(self.update_file)
+            except OSError:
+                pass
+        self.root.destroy()
+
+    # ================================================== updates
+    def check_updates(self, manual=False):
+        """Ask GitHub for the newest build. Quietly at start; with an answer either way when asked."""
+        if self.update_busy:
+            return
+        if manual:
+            self.set_status("Checking for updates…")
+
+        def work():
+            return core.check_update()
+
+        def done(r):
+            if isinstance(r, Exception):
+                if manual:
+                    self.alert("Couldn't check for updates", "GitHub couldn't be reached. Check your internet "
+                               f"connection and try again.\n\n{r}")
+                    self.set_status("Couldn't check for updates.")
+                return
+            if r is None:
+                if manual:
+                    b, when = core.build_stamp()
+                    self.set_status("You have the newest version.")
+                    self.alert("You're up to date", "This is the newest build" + (f" ({b}, {when})." if b else ".")
+                               if core.is_frozen() else "You're running from source - nothing to update.")
+                return
+            self.offer_update(r)
+        self.bg(work, done)
+
+    def offer_update(self, info):
+        if self.sheets:                          # don't interrupt a dialog: ask once it's closed
+            self.root.after(4000, lambda: self.offer_update(info))
+            return
+        what = f"\n\nWhat's new: {info['notes']}" if info.get("notes") else ""
+        size = f" ({core.human_size(info['size'])})" if info.get("size") else ""
+        self.confirm("A new version is available", f"Built {info['date']}{size}.{what}\n\nIt downloads in the "
+                     "background, then the app restarts. Your settings stay as they are.", "Update Now",
+                     lambda: self.start_update(info), cancel_text="Later")
+
+    def start_update(self, info):
+        if self.update_busy:
+            return
+        if not core.is_frozen():
+            self.alert("Can't update from source", "Updates replace MSFS Addon Manager.exe - you're running the "
+                       "app from its source files. Download the new build from GitHub instead.")
+            return
+        self.update_busy = True
+        self.set_status("Downloading update…")
+
+        def work():
+            return core.download_update(info, lambda f: self.ui(
+                lambda: self.set_status(f"Downloading update… {int(f * 100)}%")))
+
+        def done(r):
+            self.update_busy = False
+            if isinstance(r, Exception):
+                self.set_status("The update couldn't be downloaded.")
+                self.alert("Couldn't download the update", str(r))
+                return
+            self.update_file = r
+            self.set_status("Update ready - it's installed when the app restarts.")
+            self.confirm("Update downloaded", "Restart MSFS Addon Manager now to finish? If you choose Later, it's "
+                         "installed when you close the app.", "Restart Now", self.restart_for_update,
+                         cancel_text="Later")
+        self.bg(work, done)
+
+    def restart_for_update(self):
+        if self.busy:                            # an add-on switch is still running
+            self.root.after(800, self.restart_for_update)
+            return
+        try:
+            core.install_update(self.update_file)
+        except OSError as e:
+            self.alert("Couldn't install the update", str(e))
+            return
+        self.update_file = None
+        self.root.destroy()
 
     # ================================================== data
     def roots(self) -> list[str]:
@@ -2549,6 +2637,7 @@ class App(LiveryMixin):
             else ("Clean Community…", self.clean_community),
             ("Manage Tags…", lambda: sheets.TagsSheet(self)),
             ("Show Hidden Add-ons", self.toggle_hidden, ("check", bool(self.cfg.get("show_hidden")))),
+            ("Check for Updates…", lambda: self.check_updates(manual=True)),
             ("Settings…", self.open_settings),
         ], width=280, align="right")
 
@@ -3040,7 +3129,7 @@ class App(LiveryMixin):
             threading.Thread(target=core.launch_in_background,
                              args=(self.cfg, lambda m: self.ui(lambda: self.set_status(m))), daemon=True).start()
             if self.cfg.get("close_after_launch"):
-                self.root.after(2500, self.root.destroy)
+                self.root.after(2500, self.quit)
         if preset and preset in self.cfg["presets"]:
             on, off = core.preset_plan(self.cfg, self.by_key, preset, "replace")
             self.change(on, off, after=start)
@@ -3139,11 +3228,13 @@ class App(LiveryMixin):
             if path:
                 self.cfg.update(community_path=path, sim_version=found)
                 self.save()
-        if not self.cfg.get("community_path") or not self.cfg["library_roots"]:
+        if not self.cfg.get("setup_done"):
             sheets.WelcomeSheet(self)
             return
         self._auto_backup()
         self.refresh(keep_scroll=False)
+        if self.cfg.get("check_updates", True) and core.is_frozen():
+            self.root.after(6000, self.check_updates)
 
     def _auto_backup(self):
         days, folder = int(self.cfg.get("backup_days") or 0), self.cfg.get("backup_dir")
