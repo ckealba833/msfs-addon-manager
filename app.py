@@ -581,12 +581,16 @@ class App(LiveryMixin):
         for a in shown:
             t = a.ctype if a.ctype in core.TYPE_FILTERS else "Other"
             by_type.setdefault(t, []).append(a)
-        if by_type:
-            rows.append(("head", "TYPES"))
+        by_types = self.cfg.get("sidebar_mode") == "types"
+        if self.addons:
+            rows.append(("mode", "BROWSE"))
+        if by_type and by_types:
             for t in core.TYPE_FILTERS:
                 if t in by_type and t != "Livery":          # livery packs are listed under LIVERIES
                     n_on = sum(a.enabled for a in by_type[t])
                     rows.append(("item", t, TYPE + t, f"{n_on}/{len(by_type[t])}", 0, TYPE_ICONS[t]))
+        if not by_types:
+            rows += self._folder_rows()
         if self.cfg.get("community_path"):
             liv_rows = self._liv_side_rows()
             packs = by_type.get("Livery", [])
@@ -594,11 +598,33 @@ class App(LiveryMixin):
                 liv_rows.insert(2, ("item", "Livery Packs", TYPE + "Livery",
                                     f"{sum(a.enabled for a in packs)}/{len(packs)}", 0, "box"))
             rows += liv_rows
-        flat = [r for r in self.cfg.get("flat_roots", [])]
-        side_folders = [f for f in self.folders if not any(core.under(f, r) for r in flat)
-                        and not any(core.under(f, d) for d in self.lm_dirs)]
+        rows.append(("head", "PRESETS"))
+        for p in sorted(self.cfg["presets"], key=str.lower):
+            n = len(core.preset_keys(self.cfg, self.by_key, p))
+            rows.append(("item", p, PRESET + p, str(n), 0, "save"))
+        rows.append(("action", "New Preset…", None, "", 0, "plus"))
+        rows.append(("head", "TOOLS"))
+        broken = sum(1 for i in self.community if i.kind == "broken")
+        rows.append(("item", "Community Folder", COMMUNITY, f"⚠ {broken}" if broken else
+                     str(len(self.community)), 0, "box"))
+        rows.append(("item", "Dependencies", DEPS, "", 0, "link"))
+        rows.append(("item", "Conflict Fixer", FIXER, "", 0, "warn"))
+        # foldable sections: a folded header hides everything up to the next header
+        folded = set(self.cfg.get("side_collapsed", []))
+        out, skip = [], False
+        for r in rows:
+            if r[0] in ("head", "mode"):
+                skip = r[1] in folded
+                out.append(r)
+            elif not skip:
+                out.append(r)
+        return out
+
+    def _folder_rows(self):
+        """The library's folder tree (Livery Manager install folders stay out - they're under LIVERIES)."""
+        rows = []
+        side_folders = [f for f in self.folders if not any(core.under(f, d) for d in self.lm_dirs)]
         if side_folders:
-            rows.append(("head", "FOLDERS"))
             collapsed = set(self.cfg.get("collapsed", []))
             counts = {}
             for f in self.folders:
@@ -633,27 +659,16 @@ class App(LiveryMixin):
                     label = os.path.basename(f)
                 rows.append(("folder", label, FOLDER + f, f"{on}/{tot}" if tot else "", depth,
                              (has_kids, f in collapsed, f)))
-        rows.append(("head", "PRESETS"))
-        for p in sorted(self.cfg["presets"], key=str.lower):
-            n = len(core.preset_keys(self.cfg, self.by_key, p))
-            rows.append(("item", p, PRESET + p, str(n), 0, "save"))
-        rows.append(("action", "New Preset…", None, "", 0, "plus"))
-        rows.append(("head", "TOOLS"))
-        broken = sum(1 for i in self.community if i.kind == "broken")
-        rows.append(("item", "Community Folder", COMMUNITY, f"⚠ {broken}" if broken else
-                     str(len(self.community)), 0, "box"))
-        rows.append(("item", "Dependencies", DEPS, "", 0, "link"))
-        rows.append(("item", "Conflict Fixer", FIXER, "", 0, "warn"))
-        # foldable sections: a folded header hides everything up to the next header
-        folded = set(self.cfg.get("side_collapsed", []))
-        out, skip = [], False
-        for r in rows:
-            if r[0] == "head":
-                skip = r[1] in folded
-                out.append(r)
-            elif not skip:
-                out.append(r)
-        return out
+        return rows
+
+    def set_sidebar_mode(self, mode):
+        self.cfg["sidebar_mode"] = mode
+        col = [c for c in self.cfg.get("side_collapsed", []) if c != "BROWSE"]   # show what was just picked
+        self.cfg["side_collapsed"] = col
+        if self.view.startswith(FOLDER if mode == "types" else TYPE) and self.view != TYPE + "Livery":
+            self.view = ALL
+        self.save()
+        self.rebuild()
 
     def toggle_section(self, name):
         col = list(self.cfg.get("side_collapsed", []))
@@ -699,7 +714,7 @@ class App(LiveryMixin):
         x0 = self.side_box[0]
         w = SIDEBAR_W
         rows = self._side_rows()
-        heights = [s(30) if r[0] == "head" else s(32) for r in rows]
+        heights = [s(30) if r[0] == "head" else s(36) if r[0] == "mode" else s(32) for r in rows]
         total = sum(heights) + s(8)
         avail = self.side_bottom - self.side_top
         self.side_scroll = max(0, min(self.side_scroll, max(0, total - avail)))
@@ -710,7 +725,30 @@ class App(LiveryMixin):
                 y += rh
                 continue
             kind = r[0]
-            if kind == "head":
+            if kind == "mode":
+                # BROWSE heading with the Folders | Types switch; the heading text folds the section
+                folded = r[1] in self.cfg.get("side_collapsed", [])
+                ht = k.tag("shead")
+                self.c.create_rectangle(x0 + s(8), y + s(6), x0 + s(110), y + s(32), fill="", outline="",
+                                        tags=tags + (ht,))
+                self.c.create_text(x0 + s(18), y + s(13), anchor="nw", text=r[1], fill=TEXT3,
+                                   font=k.font(10.5, "bold"), tags=tags + (ht,))
+                chev = "chevron" if folded else "chevron_down"
+                img = k.photo(("ico", chev, 10, (110, 110, 122)), lambda c=chev: icon(c, s(10), (110, 110, 122)))
+                self.c.create_image(x0 + s(84), y + s(19), image=img, tags=tags + (ht,))
+                k.bind(ht, "<Button-1>", lambda e, n=r[1]: self.toggle_section(n))
+                self.c.tag_bind(ht, "<Enter>", lambda e: self.c.configure(cursor="hand2"))
+                self.c.tag_bind(ht, "<Leave>", lambda e: self.c.configure(cursor=""))
+                mode = self.cfg.get("sidebar_mode", "folders")
+                sw, sx = 132, w - 8 - 132
+                seg = k.photo(("seg", sw, 26), lambda: rounded(s(sw), s(26), s(8), (255, 255, 255, 16),
+                                                                (255, 255, 255, 26)))
+                self.c.create_image(x0 + s(sx), y + s(6), anchor="nw", image=seg, tags=tags)
+                for j, (label, m) in enumerate((("Folders", "folders"), ("Types", "types"))):
+                    Button(k, x0 + s(sx + 2 + j * 64), y + s(8), 64, 22, label,
+                           "chip_on" if mode == m else "chip", radius=6, font=k.font(11.5, kind="semibold"),
+                           command=lambda mm=m: self.set_sidebar_mode(mm), tags=tags)
+            elif kind == "head":
                 folded = r[1] in self.cfg.get("side_collapsed", [])
                 ht = k.tag("shead")
                 self.c.create_rectangle(x0 + s(8), y + s(4), x0 + s(w - 8), y + s(28), fill="", outline="",
@@ -1703,12 +1741,9 @@ class App(LiveryMixin):
         self.rebuild(keep_scroll=True)
 
     def folder_label(self, a) -> str:
-        """Where an add-on lives, as shown on rows and cards: its folder path inside the library, or just
-        the source folder's name for folders set to 'By type'."""
+        """Where an add-on lives, as shown on rows and cards: its folder path inside the library."""
         if a.lm and any(core.under(a.path, d) for d in self.lm_dirs):
             return "MSFS Livery Manager"
-        if any(core.norm(a.root) == core.norm(r) for r in self.cfg.get("flat_roots", [])):
-            return os.path.basename(a.root.rstrip("\\/")) or a.root
         rel = os.path.relpath(a.folder, a.root)
         return "" if rel == "." else rel.replace("\\", " › ").replace("/", " › ")
 
@@ -2718,27 +2753,7 @@ class App(LiveryMixin):
         if d not in self.cfg["library_roots"]:
             self.cfg["library_roots"].append(d)
             self.save()
-        self.ask_root_style(d, lambda: self.refresh())
-
-    def ask_root_style(self, path, then=None, flat_list=None):
-        """Ask how a new add-ons folder shows in the sidebar: its own folders, or sorted by type only."""
-        lst = flat_list if flat_list is not None else self.cfg["flat_roots"]
-
-        def pick(flat):
-            if flat and path not in lst:
-                lst.append(path)
-            elif not flat and path in lst:
-                lst.remove(path)
-            if flat_list is None:
-                self.save()
-            if then:
-                then()
-        name = os.path.basename(path.rstrip("\\/")) or path
-        self.confirm(f"How should “{name}” show in the sidebar?",
-                     "Show its folders: its sub-folders are listed under FOLDERS, as you sorted them.\n\n"
-                     "Sort by type: it's just a source - its add-ons appear under TYPES (Aircraft, Scenery, "
-                     "Livery…) and its folders stay out of the sidebar.\n\nYou can change this in Settings → Library.",
-                     "Sort by Type", lambda: pick(True), cancel_text="Show Its Folders", on_cancel=lambda: pick(False))
+        self.refresh()
 
     # ================================================== fixer
     def set_fixer_mode(self, label):

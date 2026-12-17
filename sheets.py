@@ -271,7 +271,7 @@ class WelcomeSheet(Sheet):
             self.app.cfg["library_roots"].append(d)
         self.app.save()
         self.close()
-        self.app.ask_root_style(d, lambda: self.app.refresh(keep_scroll=False))
+        self.app.refresh(keep_scroll=False)
 
     def done(self):
         self.close()
@@ -829,7 +829,6 @@ class SettingsSheet(Sheet):
         self.folder_entries: dict = {}
         self.liv_dev = app.liv_dev_of(app.liv_sel()) or lcore.DEVELOPERS[0]
         self.v["library_roots"] = list(c["library_roots"])
-        self.v["flat_roots"] = list(c.get("flat_roots", []))
         self.v["sim_version"] = self.v["sim_version"] or "MS_STORE"
         self.tab = "General"
         self.text(28, 24, "Settings", 20, kind="semibold")
@@ -985,15 +984,6 @@ class SettingsSheet(Sheet):
             self.txt(44, ry + 27, self.kit.truncate(r.replace("\\", "/"), self.kit.font(11), self.kit.s(W - 440)), 11,
                      TEXT3)
             self.btn(W - 28 - 16 - 90, ry + 10, 90, "Remove", lambda rr=r: self._remove_root(rr), "danger", h=30)
-            flat = r in self.v["flat_roots"]
-            sx = W - 28 - 16 - 90 - 14 - 194
-            img = self.kit.photo(("seg", 194, 30), lambda: rounded(self.kit.s(194), self.kit.s(30), self.kit.s(8),
-                                                                   (255, 255, 255, 16), (255, 255, 255, 26)))
-            self.c.create_image(self.X(sx), self.Y(ry + 10), anchor="nw", image=img, tags=self.T())
-            for j, (label, val) in enumerate((("Folders", False), ("By type", True))):
-                Button(self.kit, self.X(sx + 3 + j * 94), self.Y(ry + 13), 94, 24, label,
-                       "chip_on" if flat == val else "chip", radius=6, font=self.kit.font(12, kind="semibold"),
-                       command=lambda rr=r, vv=val: self._set_flat(rr, vv), tags=self.T())
         y = top + h + 12
         self.btn(28, y, 160, "Add Folder…", self._add_root)
         y += 56
@@ -1159,18 +1149,6 @@ class SettingsSheet(Sheet):
                 self.app.alert("Already included", "That folder is inside (or contains) one of your library folders.")
             else:
                 self.v["library_roots"].append(d)
-                self._draw()
-                self.app.ask_root_style(d, self._draw, flat_list=self.v["flat_roots"])
-                return
-        self._draw()
-
-    def _set_flat(self, r, flat):
-        self._read_fields()
-        lst = self.v["flat_roots"]
-        if flat and r not in lst:
-            lst.append(r)
-        elif not flat and r in lst:
-            lst.remove(r)
         self._draw()
 
     def _remove_root(self, r):
@@ -1182,7 +1160,6 @@ class SettingsSheet(Sheet):
             return
         self._read_fields()
         self.v["library_roots"] = [x for x in self.v["library_roots"] if x != r]
-        self.v["flat_roots"] = [x for x in self.v["flat_roots"] if x != r]
         self._draw()
 
     def _backup_now(self):

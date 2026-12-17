@@ -25,7 +25,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 APP_NAME = "MSFS Addon Manager"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 APP_AUTHOR = "Ridgeback"
 
 IS_WINDOWS = os.name == "nt"
@@ -116,7 +116,7 @@ DEFAULT_CONFIG = {
     "layout_v2": False,           # list view became the default (moves older settings over once)
     "clean_saved": None,          # Clean Community: the add-ons to put back on Restore (None = not cleaned)
     "auto_refresh": True,         # rescan when folders change in Explorer
-    "flat_roots": [],             # library folders shown by type only (their sub-folders stay out of the sidebar)
+    "sidebar_mode": "folders",    # the sidebar lists add-ons by "folders" or by "types" (never both)
     # ---- liveries (MSFS Livery Manager, built in) - same keys livery_core expects
     "install_path": "",           # one install folder for every developer ("" = Community folder)
     "separate_install_folders": False,
@@ -152,6 +152,9 @@ def load_config() -> dict:
             data = json.load(f)
         if isinstance(data, dict):
             cfg.update({k: v for k, v in data.items() if k in DEFAULT_CONFIG})
+            # 2.1 and older: folders set to "By type" one by one -> types for the whole sidebar
+            if "sidebar_mode" not in data and data.get("flat_roots"):
+                cfg["sidebar_mode"] = "types"
     except (OSError, ValueError):
         pass
     if not cfg.get("layout_v2"):
@@ -160,7 +163,7 @@ def load_config() -> dict:
               "preset_lists", "install_paths", "folder_overrides"):
         if not isinstance(cfg.get(k), dict):
             cfg[k] = {}
-    for k in ("library_roots", "memory", "collapsed", "flat_roots", "past_install_paths", "livery_collapsed",
+    for k in ("library_roots", "memory", "collapsed", "past_install_paths", "livery_collapsed",
               "side_collapsed"):
         if not isinstance(cfg.get(k), list):
             cfg[k] = []

@@ -41,11 +41,10 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 
 - **Built for:** each add-on shows whether it was built for MSFS 2024 or is an MSFS 2020 package
   running in compatibility (read from its manifest.json), with a matching filter.
-- **Types:** the sidebar sorts every add-on by type (Aircraft, Scenery, Library, Utility, Other)
-  from its own manifest. Every sidebar section folds shut with a click on its heading.
-- **Sources:** each add-ons folder is shown with its own folders, or set to **By type** - then it's
-  just a source: its folders stay out of the sidebar and its add-ons appear under Types
-  (asked when you add a folder; change it in Settings → Library).
+- **Browse by Folders or Types:** the sidebar lists your add-ons either by your own folders or by type
+  (Aircraft, Scenery, Library, Utility, Other, read from each manifest) - switch with **Folders | Types**
+  in the sidebar. The Type filter above the list works in both. Every sidebar section folds shut with a
+  click on its heading.
 - **Library:** one or more add-on folders with any sub-folders you like. Every folder with a
   `manifest.json` is an add-on. Cards (with thumbnails), list (sortable columns) or gallery view;
   search, filters for In / Not in Community, type and tag, sort by name, recently added, size or type.
