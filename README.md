@@ -1,7 +1,9 @@
 # MSFS Addon Manager (MSFS 2024)
 
 Keep your add-ons in your own folders and switch them on and off for Microsoft Flight Simulator 2024
-with one click. By Ridgeback. Unofficial tool, not affiliated with Microsoft or Asobo Studio.
+with one click - and install and manage liveries for PMDG, Fenix and iniBuilds aircraft (MSFS Livery
+Manager is now part of this app). By Ridgeback. Unofficial tool, not affiliated with Microsoft, Asobo
+Studio, PMDG, Fenix Simulations or iniBuilds.
 
 Switching an add-on on puts a link to it in the Community folder; switching it off removes the link.
 Nothing is copied or moved, so switching is instant. Links are directory junctions by default:
@@ -15,6 +17,25 @@ change and published on this repository's **Releases** page as "Latest build". T
 `%APPDATA%\MSFS Addon Manager\config.json`, so nothing is written next to the exe.
 
 ## What it does
+
+### Liveries (formerly MSFS Livery Manager)
+
+Everything MSFS Livery Manager did is built in - same engine (`livery_core.py`), same folders
+(`livery-manager-<developer>-<aircraft>`), so liveries installed with it stay where they are. On first start
+its settings (install folders, aircraft folder fixes) are taken over automatically.
+
+- **Install:** drag livery zips, folders or `.ini` files anywhere onto the window (or **Install Liveries**).
+  Packs, zips inside zips and ready-made livery packages work; the aircraft and configuration are
+  detected from each `livery.cfg` (PMDG 737/777/DC-6, Fenix A319/A320/A321, iniBuilds A300/A340/A350/A380).
+- **LIVERIES** in the sidebar: all liveries, by developer and aircraft, with thumbnails, search and
+  the aircraft's filters (PMDG configuration, winglets, 777 engines; Fenix engines and wingtips...).
+- **Hide / Show** a livery without deleting it, **Delete** (optionally with its options files),
+  **Organise** liveries installed some other way into one folder per aircraft.
+- **Install folders:** Community, one folder of your own, or one per developer. Folders outside
+  Community are linked in automatically - there's nothing to switch on.
+- **Settings → Liveries:** show all aircraft, aircraft folder fixes, Organise, Fix Long Paths.
+
+### Add-ons
 
 - **Built for:** each add-on shows whether it was built for MSFS 2024 or is an MSFS 2020 package
   running in compatibility (read from its manifest.json), with a matching filter.
@@ -56,11 +77,6 @@ change and published on this repository's **Releases** page as "Latest build". T
   dependencies. Open folder or manifest, move to another folder (stays on), move into Community,
   regenerate `layout.json`, delete.
 - **Folders:** colour, sidebar name for library folders, new folder, delete empty folder.
-- **MSFS Livery Manager:** when it installs liveries to its own folder outside Community, that
-  folder (or folders, one per developer) is gathered into one **MSFS Livery Manager** section in the
-  sidebar by itself, and its packages can be added to Community like any add-on
-  (new packages are added automatically - Settings → Library). They're never moved, deleted or
-  renamed here. Livery Manager folders that sit directly in Community are left alone.
 - **Community Folder view:** links made here, links from other tools, broken links (remove one or
   all), real folders (**Move to Library…** moves them into your library and links them back, so they
   stay on). Counts, active size and free space in the sidebar.
@@ -80,6 +96,8 @@ change and published on this repository's **Releases** page as "Latest build". T
 |---|---|
 | `core.py` | Library scan, links, switching rules, presets, launch, backup (no UI) |
 | `tools.py` | modelLib / MaterialLibs conflict fixer (no UI) |
+| `livery_core.py` | The livery engine (from MSFS Livery Manager, no UI) |
+| `liveries.py` | The Liveries section, cards, hide/delete/organise, drag & drop |
 | `kit.py` | The glass UI kit (same look as MSFS Livery Manager) |
 | `app.py` | The main window |
 | `sheets.py` | Dialogs: details, settings, presets, tags, launch, welcome |

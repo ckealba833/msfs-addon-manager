@@ -13,6 +13,7 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx ^
   --icon icon.ico ^
   --version-file version_info.txt ^
   --add-data "icon.ico;." ^
+  --collect-all tkinterdnd2 ^
   app.py || goto :error
 
 echo.

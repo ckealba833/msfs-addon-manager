@@ -24,7 +24,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 APP_NAME = "MSFS Addon Manager"
-APP_VERSION = "1.3.0"
+APP_VERSION = "2.0.0"
 APP_AUTHOR = "Ridgeback"
 
 IS_WINDOWS = os.name == "nt"
@@ -82,8 +82,17 @@ DEFAULT_CONFIG = {
     "clean_saved": None,          # Clean Community: the add-ons to put back on Restore (None = not cleaned)
     "auto_refresh": True,         # rescan when folders change in Explorer
     "flat_roots": [],             # library folders shown by type only (their sub-folders stay out of the sidebar)
-    "lm_auto_link": True,         # new MSFS Livery Manager packages go into Community by themselves
-    "lm_seen": None,              # Livery Manager packages already seen (None = first run)
+    # ---- liveries (MSFS Livery Manager, built in) - same keys livery_core expects
+    "install_path": "",           # one install folder for every developer ("" = Community folder)
+    "separate_install_folders": False,
+    "install_paths": {},          # developer -> install folder ("" = Community folder)
+    "past_install_paths": [],     # folders used before - still scanned
+    "folder_overrides": {},       # aircraft -> folder name under SimObjects/Airplanes
+    "show_all_aircraft": False,
+    "organise_dismissed": False,
+    "livery_collapsed": [],       # developers folded up in the sidebar
+    "last_browse_dir": "",
+    "liveries_imported": False,   # settings taken over from the standalone MSFS Livery Manager once
     "last_view": "all",
     "collapsed": [],              # library folders folded up in the sidebar
     "sizes": {},                  # path -> [mtime, bytes] cache
@@ -116,10 +125,10 @@ def load_config() -> dict:
     if not cfg.get("layout_v2"):
         cfg["view"], cfg["layout_v2"] = "list", True
     for k in ("presets", "addons", "tags", "sizes", "root_captions", "folder_colors", "preset_folders",
-              "preset_lists"):
+              "preset_lists", "install_paths", "folder_overrides"):
         if not isinstance(cfg.get(k), dict):
             cfg[k] = {}
-    for k in ("library_roots", "memory", "collapsed", "flat_roots"):
+    for k in ("library_roots", "memory", "collapsed", "flat_roots", "past_install_paths", "livery_collapsed"):
         if not isinstance(cfg.get(k), list):
             cfg[k] = []
     return cfg
@@ -282,30 +291,36 @@ def remove_link(link: str) -> None:
 # --------------------------------------------------------------------------
 
 LM_PREFIX = "livery-manager-"
-LM_APPS = ("MSFS Livery Manager", "PMDG Livery Manager")
+LM_KEYS = ("install_path", "separate_install_folders", "install_paths", "past_install_paths", "folder_overrides",
+           "show_all_aircraft", "organise_dismissed", "last_browse_dir")
 
 
-def livery_manager_dirs(community: str | None = None) -> list[str]:
-    """Install folders MSFS Livery Manager uses outside Community (from its own settings). Liveries
-    installed there reach the sim through links - which this app makes."""
-    base = os.environ.get("APPDATA") or os.path.expanduser("~/.config")
-    out: list[str] = []
-    for app in LM_APPS:
-        try:
-            with open(os.path.join(base, app, "config.json"), "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        paths = [data.get("install_path")] + list((data.get("install_paths") or {}).values()) + \
-            list(data.get("past_install_paths") or [])
-        for p in paths:
-            if p and isinstance(p, str) and os.path.isdir(p) and os.path.normpath(p) not in out:
-                if community and (under(p, community) or under(community, p)):
-                    continue
-                out.append(os.path.normpath(p))
-    return out
+def import_livery_settings(cfg: dict) -> bool:
+    """Once: take over the standalone MSFS Livery Manager's settings (install folders, aircraft
+    folder fixes...), so nothing has to be set again and no livery moves. True if anything came over."""
+    if cfg.get("liveries_imported"):
+        return False
+    cfg["liveries_imported"] = True
+    import livery_core  # noqa: PLC0415
+    base = os.path.dirname(livery_core.app_data_dir())
+    if not any(os.path.isfile(os.path.join(base, n, "config.json"))
+               for n in (livery_core.APP_NAME, *livery_core.OLD_APP_NAMES)):
+        return False
+    old = livery_core.load_config()
+    for k in LM_KEYS:
+        if old.get(k) not in (None, "", [], {}):
+            cfg[k] = old[k]
+    if not cfg.get("community_path") and old.get("community_path"):
+        cfg["community_path"], cfg["sim_version"] = old["community_path"], old.get("sim_version", "")
+    return True
+
+
+def livery_install_dirs(cfg: dict) -> list[str]:
+    """Livery install folders outside Community (their packages are linked in automatically)."""
+    import livery_core  # noqa: PLC0415
+    comm = cfg.get("community_path") or ""
+    return [os.path.normpath(p) for p in livery_core.extra_install_roots(cfg)
+            if not (comm and (under(p, comm) or under(comm, p)))]
 
 
 def is_livery_manager(name: str, path: str | None = None, lm_dirs: list[str] | None = None) -> bool:

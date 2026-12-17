@@ -4,15 +4,19 @@ MSFS Addon Manager - dialogs (glass sheets drawn over the dimmed window).
 
 from __future__ import annotations
 
+import math
 import os
+import threading
 import time
 from tkinter import filedialog
 
-from PIL import ImageTk
+from PIL import ImageDraw, ImageTk
 
 import core
+import livery_core as lcore
 from kit import (BLUE_TEXT, GREEN, TEXT, TEXT2, TEXT3, Button, Toggle, app_badge, hex_rgb,
                  open_in_explorer, rgb_hex, rounded, round_thumb)
+from kit import Popover, Progress, icon
 from kit import Sheet as _BaseSheet
 
 
@@ -809,7 +813,7 @@ class LaunchSheet(Sheet):
 
 class SettingsSheet(Sheet):
     W = 680
-    TABS = ["General", "Library", "Launch", "Official Folder", "Backup"]
+    TABS = ["General", "Library", "Liveries", "Launch", "Official Folder", "Backup"]
 
     def __init__(self, app):
         H = min(640, int(app.size()[1] / app.kit.scale) - 40)
@@ -821,7 +825,10 @@ class SettingsSheet(Sheet):
                                         "preset_auto_new", "launch_target", "launch_exe", "fast_launch",
                                         "ask_preset_on_launch", "close_after_launch", "official_enabled",
                                         "official_path", "official_library", "backup_dir", "backup_days",
-                                        "auto_refresh", "lm_auto_link")}
+                                        "auto_refresh", "show_all_aircraft")}
+        self.folder_values: dict[str, str] = {}      # typed aircraft folder names, kept while switching tabs
+        self.folder_entries: dict = {}
+        self.liv_dev = app.liv_dev_of(app.liv_sel()) or lcore.DEVELOPERS[0]
         self.v["library_roots"] = list(c["library_roots"])
         self.v["flat_roots"] = list(c.get("flat_roots", []))
         self.v["sim_version"] = self.v["sim_version"] or "MS_STORE"
@@ -838,6 +845,12 @@ class SettingsSheet(Sheet):
 
     # ---- drawing
     def _read_fields(self):
+        for name, e in getattr(self, "folder_entries", {}).items():
+            self.folder_values[name] = e.get()
+            e.destroy()
+            if e in self.entries:
+                self.entries.remove(e)
+        self.folder_entries = {}
         for key, e in self.fields.items():
             self.v[key] = e.get().strip()
             e.destroy()
@@ -858,7 +871,7 @@ class SettingsSheet(Sheet):
                    command=lambda tt=t: self._set_tab(tt), tags=(self.tag, self.tabs_tag))
             x += w + 6
         {"General": self._general, "Library": self._library, "Launch": self._launch,
-         "Official Folder": self._official, "Backup": self._backup}[self.tab](110)
+         "Official Folder": self._official, "Backup": self._backup, "Liveries": self._liveries}[self.tab](110)
 
     def _set_tab(self, t):
         if t != self.tab:
@@ -958,7 +971,7 @@ class SettingsSheet(Sheet):
         roots = self.v["library_roots"]
         top = y + 52
         h = max(1, len(roots)) * 50 + 8
-        h = min(h, self.H - top - 316)
+        h = min(h, self.H - top - 262)
         self.c.create_image(self.X(28), self.Y(top), anchor="nw", tags=self.T(), image=self.kit.photo(
             ("grp", W - 56, h), lambda: rounded(self.kit.s(W - 56), self.kit.s(h), self.kit.s(12), (255, 255, 255, 14),
                                                 (255, 255, 255, 22), sheen=False)))
@@ -990,12 +1003,84 @@ class SettingsSheet(Sheet):
         self.switch(44, y + 27, W - 88, "copy_from_community", "Copy, then delete (instead of move)",
                     "Slower, but safer when Community and the library are on different drives")
         y += 90
-        self.group(28, y, W - 56, 108)
+        self.group(28, y, W - 56, 58)
         self.switch(44, y + 9, W - 88, "auto_refresh", "Refresh automatically",
                     "Rescan when add-ons are added, removed or renamed in Explorer")
-        self.c.create_line(self.X(44), self.Y(y + 54), self.X(W - 44), self.Y(y + 54), fill="#45454A", tags=self.T())
-        self.switch(44, y + 63, W - 88, "lm_auto_link", "Add new MSFS Livery Manager packages to Community",
-                    "When Livery Manager starts a package for another aircraft (outside Community)")
+
+    def _liveries(self, y):
+        from kit import Entry  # noqa: PLC0415
+        W, k, s = self.W, self.kit, self.kit.s
+        app, cfg = self.app, self.app.cfg
+        self.group(28, y, W - 56, 58)
+        self.switch(44, y + 9, W - 88, "show_all_aircraft", "Show all aircraft",
+                    "Off: aircraft that aren't installed are hidden and can't get liveries")
+        y += 74
+        self.sec(28, y, "Aircraft folders")
+        self.txt(28, y + 18, "Only change a folder if an aircraft's liveries don't appear in the sim.", 11.5, TEXT2)
+        y += 44
+        font = k.font(12.5, kind="semibold")
+        x = 28
+        for dev in lcore.DEVELOPERS:
+            n = sum(1 for a in lcore.aircraft_of_developer(dev) if a in app.installed_ac)
+            label = f"{lcore.developer_name(dev)}  {n}/{len(lcore.aircraft_of_developer(dev))}"
+            ww = int(font.measure(label) / k.scale) + 28
+            Button(k, self.X(x), self.Y(y), ww, 28, label, "chip_on" if dev == self.liv_dev else "chip", radius=8,
+                   font=font, command=lambda d=dev: self._set_liv_dev(d), tags=self.T())
+            x += ww + 6
+        y += 40
+        names = lcore.aircraft_of_developer(self.liv_dev)
+        rows = len(names)
+        avail = self.H - y - 58 - 58
+        row_h = max(30, min(38, avail // max(1, rows)))
+        img = k.photo(("grp", W - 56, rows * row_h + 8), lambda: rounded(
+            s(W - 56), s(rows * row_h + 8), s(12), (255, 255, 255, 14), (255, 255, 255, 22), sheen=False))
+        self.c.create_image(self.X(28), self.Y(y), anchor="nw", image=img, tags=self.T())
+        overrides = cfg.get("folder_overrides", {})
+        comm = self.v.get("community_path") or cfg.get("community_path")
+        for i, name in enumerate(names):
+            ry = y + 4 + i * row_h
+            folder = self.folder_values.get(name) or lcore.resolve_folder(name, comm, overrides)[0]
+            self.c.create_text(self.X(44), self.Y(ry + row_h / 2), anchor="w", text=lcore.short_name(name),
+                               fill=TEXT, font=k.font(13), tags=self.T())
+            where = app.installed_ac.get(name)
+            self.c.create_text(self.X(170), self.Y(ry + row_h / 2), anchor="w", text=where or "Not installed",
+                               fill=rgb_hex(GREEN) if where else TEXT3, font=k.font(12), tags=self.T())
+            e = Entry(k, self.X(300), self.Y(ry + (row_h - 28) / 2), W - 56 - 300 - 90 + 28, 28, self.PANEL_RGB,
+                      text=folder, font=k.font(12.5), tags=self.T())
+            self.entries.append(e)
+            self.folder_entries[name] = e
+            Button(k, self.X(W - 28 - 12 - 60), self.Y(ry + (row_h - 26) / 2), 60, 26, "Reset", "plain",
+                   font=k.font(12), command=lambda n=name: self._reset_folder(n), tags=self.T())
+            if i < rows - 1:
+                self.c.create_line(self.X(44), self.Y(ry + row_h), self.X(W - 44), self.Y(ry + row_h), fill="#45454A",
+                                   tags=self.T())
+        self.btn(28, self.H - 58, 170, "Organise Liveries…", lambda: (self.close(), app.offer_organise()))
+        self.btn(206, self.H - 58, 150, "Fix Long Paths…", self._fix_long_paths)
+
+    def _set_liv_dev(self, dev):
+        if dev != self.liv_dev:
+            self._read_fields()
+            self.liv_dev = dev
+            self._draw()
+
+    def _reset_folder(self, name):
+        overrides = dict(self.app.cfg.get("folder_overrides", {}))
+        overrides.pop(name, None)
+        self.folder_values.pop(name, None)
+        if name in self.folder_entries:
+            comm = self.v.get("community_path") or self.app.cfg.get("community_path")
+            self.folder_entries[name].set(lcore.resolve_folder(name, comm, overrides)[0])
+
+    def _fix_long_paths(self):
+        if not lcore.IS_WINDOWS:
+            self.app.alert("Windows only", "This setting only exists on Windows.")
+            return
+        self.app.confirm("Enable long file paths?",
+                         "Some liveries have very deep folder paths that Windows refuses to copy. This turns on "
+                         "Windows' LongPathsEnabled setting. Windows will ask for administrator permission.",
+                         "Enable", lambda: self.app.alert(
+                             "Long paths", "Done - restart your PC for it to take full effect."
+                             if lcore.enable_long_paths() else "The change was cancelled or not allowed."))
 
     def _launch(self, y):
         W = self.W
@@ -1185,6 +1270,14 @@ class SettingsSheet(Sheet):
             app.alert("Official add-ons are on", "Turn off the add-ons linked into the Official folder before "
                       "switching this off - and move them back into Official if MSFS should find them again.")
             return
+        community = v.get("community_path") or ""
+        old = cfg.get("folder_overrides", {})
+        overrides = {}
+        for name in lcore.AIRCRAFT:
+            val = (self.folder_values[name] if name in self.folder_values else old.get(name, "")).strip()
+            if val and val != lcore.resolve_folder(name, community, {})[0]:
+                overrides[name] = val
+        cfg["folder_overrides"] = overrides
         changed_link_type = v.get("link_type") != cfg.get("link_type")
         for k_, val in v.items():
             if k_ == "backup_days":
@@ -1196,3 +1289,349 @@ class SettingsSheet(Sheet):
         if changed_link_type and any(a.enabled for a in app.addons):
             app.alert("Link type changed", "New links use the new type. Add-ons already on keep their current links "
                       "(both work) until you switch them off and on again.")
+
+
+# ======================================================================
+# Liveries: install (ported from MSFS Livery Manager)
+# ======================================================================
+
+class InstallSheet(Sheet):
+    W, H0 = 640, 532
+    R = 54                                       # row height in the options group
+
+    def __init__(self, app, initial: list[str], fallback: str | None = None):
+        self.separate = bool(app.cfg.get("separate_install_folders"))
+        # folder rows: one shared "Install to" row, or one per developer
+        self.rows = list(lcore.DEVELOPERS) if self.separate else [None]
+        self.H = self.H0 + self.R * len(self.rows)
+        super().__init__(app, self.W, self.H, closable=True)
+        self.items: list[str] = []
+        self.busy = False
+        cur = app.liv_sel() if app.liv_sel() in app.visible_aircraft() else "Ask me"
+        self.fallback = fallback or cur
+        self.roots = {r: lcore.install_root_for(app.cfg, r or lcore.DEVELOPERS[0]) for r in self.rows}
+        self.text(28, 24, "Install Liveries", 20, kind="semibold")
+        self.text(28, 56, "Each livery is matched to its aircraft and variant automatically.", 13, TEXT2)
+        self.button(self.W - 28 - 30, 22, 30, 30, "", "plain", icon_name="close", command=self.try_close)
+        self.list_tag = self.kit.tag("list")
+        self.zone_y, self.zone_h = 90, 150
+        self._draw_zone()
+        by = self.zone_y + self.zone_h + 12
+        self.button(28, by, 112, 32, "Add Zips…", "glass", command=self.browse_zips)
+        self.button(148, by, 120, 32, "Add Folder…", "glass", command=self.browse_folder)
+        self.button(276, by, 100, 32, "Add .ini…", "glass", command=self.browse_ini)
+        self.button(self.W - 28 - 80, by, 80, 32, "Clear", "plain", command=self.clear)
+
+        gy = by + 48
+        R = self.R
+        self.group(28, gy, self.W - 56, R * (2 + len(self.rows)))
+        # row 1 - where unrecognised liveries go
+        self.text(44, gy + 18, "Unrecognised liveries & .ini files", 13)
+        self.fb_btn = None
+        self._draw_fallback(gy)
+        # row 2 - one folder for everything, or a folder per developer
+        self.separator(44, gy + R, self.W - 88)
+        self.text(44, gy + R + 9, "Separate folder for each developer", 13)
+        self.text(44, gy + R + 29, "e.g. PMDG in Community, Fenix in a folder that's linked in automatically" if not self.separate
+                  else "Turn off to install every developer's liveries to one folder", 11.5, TEXT3)
+        Toggle(self.kit, self.X(self.W - 28 - 16 - 46), self.Y(gy + R + 13), self.separate,
+               command=self._set_separate, tags=(self.tag,))
+        # folder rows - where liveries are installed
+        self.root_texts = {}
+        for i, row in enumerate(self.rows, start=2):
+            ry = gy + R * i
+            self.separator(44, ry, self.W - 88)
+            self.text(44, ry + 9, f"Install {lcore.developer_name(row)} liveries to" if row else "Install to", 13)
+            self.root_texts[row] = self.text(44, ry + 29, "", 11.5, TEXT3)
+            self._show_root(row)
+            self.button(self.W - 28 - 16 - 96, ry + 12, 96, 30, "Change…", "glass", font=self.kit.font(12.5),
+                        command=lambda r=row: self.change_root(r))
+            self.button(self.W - 28 - 16 - 96 - 8 - 64, ry + 12, 64, 30, "Reset", "plain", font=self.kit.font(12.5),
+                        command=lambda r=row: self.reset_root(r))
+
+        py = gy + (2 + len(self.rows)) * R + 18
+        self.progress = Progress(self.kit, self.X(28), self.Y(py), self.W - 56, tags=(self.tag,))
+        self.status = self.text(28, py + 14, "Ready.", 12, TEXT2)
+        self.install_btn = self.button(self.W - 28 - 140, self.H - 58, 140, 36, "Install", "primary",
+                                       command=self.start)
+        self.close_btn = self.button(self.W - 28 - 140 - 10 - 96, self.H - 58, 96, 36, "Close", "glass",
+                                     command=self.try_close)
+        self.add(initial)
+
+    # ---- drawing
+    def _draw_zone(self):
+        s = self.kit.s
+        w, h = self.W - 56, self.zone_h
+
+        def zone():
+            img = rounded(s(w), s(h), s(14), (255, 255, 255, 10))
+            d = ImageDraw.Draw(img)
+            dash, gap, r = s(8), s(6), s(14)
+            col = (255, 255, 255, 60)
+            for x in range(int(r), int(s(w) - r), dash + gap):  # dashed edge
+                d.line([(x, 1), (min(x + dash, s(w) - r), 1)], fill=col, width=max(1, s(1.2)))
+                d.line([(x, s(h) - 2), (min(x + dash, s(w) - r), s(h) - 2)], fill=col, width=max(1, s(1.2)))
+            for y in range(int(r), int(s(h) - r), dash + gap):
+                d.line([(1, y), (1, min(y + dash, s(h) - r))], fill=col, width=max(1, s(1.2)))
+                d.line([(s(w) - 2, y), (s(w) - 2, min(y + dash, s(h) - r))], fill=col, width=max(1, s(1.2)))
+            for bb, st in (((0, 0, 2 * r, 2 * r), 180), ((s(w) - 2 * r - 1, 0, s(w) - 1, 2 * r), 270),
+                           ((0, s(h) - 2 * r - 1, 2 * r, s(h) - 1), 90),
+                           ((s(w) - 2 * r - 1, s(h) - 2 * r - 1, s(w) - 1, s(h) - 1), 0)):
+                d.arc(bb, st, st + 90, fill=col, width=max(1, s(1.2)))
+            return img
+        img = self.kit.photo(("zone", w, h), zone)
+        self.c.create_image(self.X(28), self.Y(self.zone_y), anchor="nw", image=img, tags=(self.tag,))
+
+    def _render_list(self):
+        s = self.kit.s
+        self.c.delete(self.list_tag)
+        tags = (self.tag, self.list_tag)
+        if not self.items:
+            tray = self.kit.photo(("ico", "tray", 38, (150, 152, 166)), lambda: icon("tray", s(38), (150, 152, 166), 1.4))
+            cx, cy = self.X(self.W / 2), self.Y(self.zone_y + self.zone_h / 2)
+            self.c.create_image(cx, cy - s(26), image=tray, tags=tags)
+            msg = "Drop livery zips, folders or .ini files here" if self.app.dnd_ok else "Add livery zips, folders or .ini files"
+            self.c.create_text(cx, cy + s(14), text=msg, fill=TEXT, font=self.kit.font(14, kind="semibold"), tags=tags)
+            self.c.create_text(cx, cy + s(36), text="Packs with several liveries and zips inside zips work too.",
+                               fill=TEXT3, font=self.kit.font(12), tags=tags)
+            return
+        maxrows = 4
+        for i, p in enumerate(self.items[:maxrows]):
+            y = self.zone_y + 14 + i * 30
+            kind = "folder" if os.path.isdir(p) else ("ini" if p.lower().endswith(".ini") else "zip")
+            badge = {"folder": "FOLDER", "zip": "ZIP", "ini": "INI"}[kind]
+            self.c.create_text(self.X(46), self.Y(y + 13), anchor="w", text=badge, fill=rgb_hex((100, 170, 255)),
+                               font=self.kit.font(10, "bold"), tags=tags)
+            self.c.create_text(self.X(104), self.Y(y + 13), anchor="w",
+                               text=self.kit.truncate(os.path.basename(p), self.kit.font(13), s(self.W - 200)),
+                               fill=TEXT, font=self.kit.font(13), tags=tags)
+            Button(self.kit, self.X(self.W - 28 - 40), self.Y(y + 1), 24, 24, "", "plain", icon_name="close",
+                   icon_size=12, command=lambda pp=p: self.remove(pp), tags=tags)
+        if len(self.items) > maxrows:
+            self.c.create_text(self.X(46), self.Y(self.zone_y + 14 + maxrows * 30 + 6), anchor="w",
+                               text=f"+ {len(self.items) - maxrows} more", fill=TEXT2, font=self.kit.font(12),
+                               tags=tags)
+
+    def _draw_fallback(self, gy):
+        if self.fb_btn:
+            self.c.delete(self.fb_btn.tag)
+        label = self.fallback
+        w = max(110, int(self.kit.font(13).measure(label) / self.kit.scale) + 40)
+        self.fb_btn = self.button(self.W - 28 - 12 - w, gy + 10, w, 30, label + "  ▾", "glass",
+                                  font=self.kit.font(13),
+                                  command=lambda: Popover(self.app, self.X(self.W - 28 - 12 - 230), self.Y(gy + 44),
+                                                          ["Ask me"] + self.app.visible_aircraft(), self.fallback,
+                                                          lambda o: self._set_fallback(o, gy)))
+
+    def _set_fallback(self, o, gy):
+        self.fallback = o
+        self._draw_fallback(gy)
+
+    def _show_root(self, row):
+        root = self.roots.get(row) or "Community folder not set"
+        is_comm = os.path.normcase(root) == os.path.normcase(self.app.cfg.get("community_path", ""))
+        label = ("Community folder · " if is_comm else "") + root.replace("\\", "/")
+        font, width = self.kit.font(11.5), self.kit.s(self.W - 56 - 32 - 200)   # room for Reset + Change…
+        if font.measure(label) > width:  # keep the end of the path - it's the useful part
+            while label and font.measure("…" + label) > width:
+                label = label[1:]
+            label = "…" + label
+        self.c.itemconfigure(self.root_texts[row], text=label)
+
+    def reset_root(self, row):
+        """Back to the Community folder."""
+        comm = self.app.cfg.get("community_path", "")
+        if comm:
+            self._set_root(row, comm)
+
+    def change_root(self, row):
+        """row: a developer name, or None for the one shared folder."""
+        d = filedialog.askdirectory(parent=self.app.root,
+                                    title=f"Install {lcore.developer_name(row)} liveries to…" if row
+                                    else "Install liveries to…",
+                                    initialdir=self.roots.get(row) or self._initialdir())
+        if d:
+            self._set_root(row, d)
+
+    def _remember_roots(self):
+        """Keep every folder used so far in the scan, so liveries left behind still show."""
+        cfg = self.app.cfg
+        past = list(cfg.get("past_install_paths") or [])
+        for p in [cfg.get("install_path"), *(cfg.get("install_paths") or {}).values()]:
+            if p and p not in past:
+                past.append(p)
+        cfg["past_install_paths"] = past
+
+    def _set_root(self, row, d):
+        self._remember_roots()
+        self.roots[row] = os.path.normpath(d)
+        comm = self.app.cfg.get("community_path", "")
+        value = "" if os.path.normcase(self.roots[row]) == os.path.normcase(os.path.normpath(comm or ".")) \
+            else self.roots[row]              # Community folder = the default, nothing to remember
+        if row:
+            paths = dict(self.app.cfg.get("install_paths") or {})
+            paths.pop(row, None) if not value else paths.__setitem__(row, value)
+            self.app.cfg["install_paths"] = paths
+        else:
+            self.app.cfg["install_path"] = value
+        self.app.save()
+        self._show_root(row)
+        self.app.offer_move()                 # move liveries to the new folder, or just rescan
+
+    def _set_separate(self, on):
+        if self.busy:
+            return
+        cfg = self.app.cfg
+        self._remember_roots()
+        cfg["separate_install_folders"] = bool(on)
+        if on and not cfg.get("install_paths") and cfg.get("install_path"):
+            # start every developer from the shared folder, so nothing changes until a folder is picked
+            cfg["install_paths"] = {d: cfg["install_path"] for d in lcore.DEVELOPERS}
+        self.app.save()
+        items, fallback = list(self.items), self.fallback
+        self.app.root.after(180, lambda: (self.close(), InstallSheet(self.app, items, fallback),
+                                          self.app.offer_move()))
+
+    def set_status(self, text, frac=None):
+        if self not in self.app.sheets:
+            return  # sheet already closed
+        self.c.itemconfigure(self.status, text=text)
+        if frac is not None:
+            self.progress.set(frac)
+
+    # ---- items
+    def add(self, paths):
+        bad = []
+        for p in paths:
+            p = os.path.normpath(p)
+            if os.path.isdir(p) or p.lower().endswith((".zip", ".ini")):
+                if p not in self.items:
+                    self.items.append(p)
+            else:
+                bad.append(os.path.basename(p))
+        self._render_list()
+        if self.items and not self.busy:
+            self.set_status(f"{len(self.items)} item{'s' if len(self.items) != 1 else ''} ready to install.")
+        if bad:
+            self.set_status("Skipped (not a zip, folder or .ini): " + ", ".join(bad[:3]) + ("…" if len(bad) > 3 else ""))
+
+    def remove(self, p):
+        if not self.busy and p in self.items:
+            self.items.remove(p)
+            self._render_list()
+
+    def clear(self):
+        if not self.busy:
+            self.items.clear()
+            self.progress.set(0)
+            self.set_status("Ready.")
+            self._render_list()
+
+    def _initialdir(self):
+        return self.app.cfg.get("last_browse_dir") or os.path.expanduser("~")
+
+    def _remember(self, path):
+        self.app.cfg["last_browse_dir"] = os.path.dirname(path) if os.path.isfile(path) else path
+        self.app.save()
+
+    def browse_zips(self):
+        f = filedialog.askopenfilenames(parent=self.app.root, title="Select livery zips",
+                                        initialdir=self._initialdir(), filetypes=[("Zip files", "*.zip")])
+        if f:
+            self._remember(f[0])
+            self.add(list(f))
+
+    def browse_folder(self):
+        d = filedialog.askdirectory(parent=self.app.root, title="Select a livery folder", initialdir=self._initialdir())
+        if d:
+            self._remember(d)
+            self.add([d])
+
+    def browse_ini(self):
+        f = filedialog.askopenfilenames(parent=self.app.root, title="Select options files",
+                                        initialdir=self._initialdir(), filetypes=[("Options files", "*.ini")])
+        if f:
+            self._remember(f[0])
+            self.add(list(f))
+
+    def try_close(self):
+        if self.busy:
+            self.set_status("Installing… please wait for it to finish.")
+            return
+        self.close()
+
+    # ---- install
+    def start(self):
+        if self.busy:
+            return
+        if not self.items:
+            self.set_status("Add some livery zips or folders first.")
+            return
+        community = self.app.cfg.get("community_path")
+        if not community or not os.path.isdir(community):
+            self.set_status("Community folder not found - check Settings.")
+            return
+        opts = lcore.InstallOptions(
+            community=community, sim_version=self.app.cfg.get("sim_version", ""),
+            fallback_aircraft=self.fallback if self.fallback in lcore.AIRCRAFT else None,
+            installed_aircraft=self.app.install_allowed(),
+            folder_overrides=self.app.cfg.get("folder_overrides", {}),
+            install_root=community,
+            install_roots={d: lcore.install_root_for(self.app.cfg, d) for d in lcore.DEVELOPERS})
+        self._set_busy(True)
+        threading.Thread(target=self._worker, args=(list(self.items), opts), daemon=True).start()
+
+    def _set_busy(self, busy):
+        self.busy = busy
+        self.closable = not busy
+        self.install_btn.set_text("Installing…" if busy else "Install")
+        self.install_btn.set_enabled(not busy)
+        self.close_btn.set_enabled(not busy)
+
+    def _ask(self, name):
+        result, done = {"value": None}, threading.Event()
+        self.app.ui(lambda: PickAircraftSheet(self.app, name, result, done))
+        done.wait()
+        return result["value"]
+
+    def _worker(self, items, opts):
+        try:
+            report = lcore.install_paths(items, opts, lambda p, m: self.app.ui(lambda: self.set_status(m, p)),
+                                        self._ask)
+        except Exception as e:  # noqa: BLE001
+            report = lcore.InstallReport(errors=[f"Unexpected error: {e}"])
+        self.app.ui(lambda: self._finish(report))
+
+    def _finish(self, report: lcore.InstallReport):
+        self._set_busy(False)
+        n = len(report.installed) + len(report.replaced)
+        ok = n or report.configs
+        self.set_status((f"Installed {n} {'livery' if n == 1 else 'liveries'}." if n else "Done.")
+                        if ok else "Nothing was installed.", 1.0 if ok else 0)
+        if ok and not report.errors:
+            self.items.clear()
+            self._render_list()
+        self.app.alert("Installation complete" if ok and not report.errors else "Installation finished with issues",
+                       report.summary())
+        self.app.refresh()
+
+
+class PickAircraftSheet(Sheet):
+    def __init__(self, app, livery_name: str, result: dict, done: threading.Event):
+        names = app.visible_aircraft()
+        rows = math.ceil(len(names) / 3)
+        h = 170 + rows * 42
+        super().__init__(app, 520, h, closable=False)
+        self.result, self.done = result, done
+        self.text(28, 24, "Which aircraft is this livery for?", 17, kind="semibold")
+        self.text(28, 54, livery_name, 13, TEXT2, width=464)
+        for i, n in enumerate(names):
+            r, c = divmod(i, 3)
+            self.button(28 + c * 158, 92 + r * 42, 150, 34, n, "glass",
+                        command=lambda nn=n: self.finish(nn))
+        self.button(520 - 28 - 96, h - 56, 96, 34, "Skip", "plain", command=lambda: self.finish(None))
+
+    def finish(self, v):
+        self.result["value"] = v
+        self.close()
+        self.done.set()

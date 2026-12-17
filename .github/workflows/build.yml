@@ -30,6 +30,7 @@ jobs:
           --icon icon.ico
           --version-file version_info.txt
           --add-data "icon.ico;."
+          --collect-all tkinterdnd2
           app.py
 
       - name: Keep a copy with this run
