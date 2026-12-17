@@ -98,12 +98,14 @@ class LiveryMixin:
             return None
         return set(self.installed_ac)
 
-    def liv_scan(self, comm):
-        """Runs in the refresh thread: (installed aircraft, liveries)."""
+    def liv_scan(self, comm, addons=()):
+        """Runs in the refresh thread: (installed aircraft, liveries). Aircraft in the add-on library
+        count as installed even while they're switched off."""
         if not comm or not os.path.isdir(comm):
             return {}, []
         try:
-            installed = lcore.detect_installed_aircraft(comm)
+            library = [(a.name, a.path) for a in addons if a.ctype == "Aircraft" and not a.lm]
+            installed = lcore.detect_installed_aircraft(comm, library)
             livs = lcore.scan_installed(comm, self.cfg.get("folder_overrides", {}), lcore.extra_install_roots(self.cfg))
             return installed, livs
         except Exception:  # noqa: BLE001

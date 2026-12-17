@@ -340,7 +340,7 @@ class App(LiveryMixin):
                     official |= {n.lower() for n in os.listdir(d)}
                 except OSError:
                     pass
-            installed, livs = self.liv_scan(comm)
+            installed, livs = self.liv_scan(comm, addons)
             return addons, folders, items, lm, official, installed, livs
 
         def done(r):

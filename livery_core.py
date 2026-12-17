@@ -514,7 +514,7 @@ def _is_livery_package_name(n: str) -> bool:
     return "liver" in n or is_own_package_name(n) or n.startswith("livery-manager-")
 
 
-def detect_installed_aircraft(community: str | None) -> dict[str, str]:
+def detect_installed_aircraft(community: str | None, library: Iterable[tuple[str, str]] = ()) -> dict[str, str]:
     """
     Which aircraft are installed, and where: {"PMDG 737-800": "Marketplace", "Fenix A320": "Community"}.
     Looks in Community (Operations Center / Fenix installer / add-on linkers), the Official2024/Official
@@ -523,6 +523,9 @@ def detect_installed_aircraft(community: str | None) -> dict[str, str]:
     found: dict[str, str] = {}
     if not community:
         return found
+    # A developer's own package for one aircraft never proves another one is installed (Fenix's
+    # fnx-aircraft-320 can carry presets for the A319/A321 in the shared FNX_32X folder).
+    own = {p.lower(): a for a in AIRCRAFT for p in packages_of(a)}
     places: list[tuple[str, str]] = [(community, "Community")]
     for r in package_search_roots(community)[1:]:
         places.append((r, "Marketplace"))
@@ -548,7 +551,7 @@ def detect_installed_aircraft(community: str | None) -> dict[str, str]:
                 continue  # streamed entries are names only
             for d in entries:
                 n = d.name.lower()
-                if _is_livery_package_name(n):
+                if _is_livery_package_name(n) or own.get(n, aircraft) != aircraft:
                     continue
                 if ac.get("presets_prefix"):
                     hit = _has_presets(d.path, ac["folder"], ac["presets_prefix"])
@@ -557,6 +560,24 @@ def detect_installed_aircraft(community: str | None) -> dict[str, str]:
                 if hit:
                     found[aircraft] = label
                     break
+    # Aircraft kept in an add-on library (MSFS Addon Manager) count too, even while switched off.
+    lib = [(n.lower(), p) for n, p in library]
+    for aircraft, ac in AIRCRAFT.items():
+        if aircraft in found:
+            continue
+        if any(p in {n for n, _ in lib} for p in packages_of(aircraft)):
+            found[aircraft] = "Library"
+            continue
+        for n, path in lib:
+            if _is_livery_package_name(n) or own.get(n, aircraft) != aircraft:
+                continue
+            if ac.get("presets_prefix"):
+                hit = _has_presets(path, ac["folder"], ac["presets_prefix"])
+            else:
+                hit = _is_aircraft_dir(os.path.join(path, "SimObjects", "Airplanes", ac["folder"]))
+            if hit:
+                found[aircraft] = "Library"
+                break
     return found
 
 
