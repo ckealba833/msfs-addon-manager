@@ -11,6 +11,7 @@ any NTFS drive. Symbolic links can be chosen in Settings (needed for network sha
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -24,7 +25,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 APP_NAME = "MSFS Addon Manager"
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.1.0"
 APP_AUTHOR = "Ridgeback"
 
 IS_WINDOWS = os.name == "nt"
@@ -58,6 +59,38 @@ def config_path() -> str:
     return os.path.join(app_data_dir(), "config.json")
 
 
+THUMB_CACHE_MAX = 4000   # files kept in the thumbnail cache; the oldest go first
+
+
+def thumb_cache_dir() -> str:
+    d = os.path.join(app_data_dir(), "thumbs")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def thumb_cache_file(src: str, w: int, h: int) -> str | None:
+    """Where the ready-made (resized, rounded) thumbnail for src at w x h pixels is kept. The name
+    changes when the picture changes, so an edited thumbnail is never shown stale."""
+    try:
+        st = os.stat(src)
+    except OSError:
+        return None
+    tag = f"{os.path.normcase(os.path.abspath(src))}|{st.st_mtime_ns}|{st.st_size}|{w}x{h}"
+    return os.path.join(thumb_cache_dir(), hashlib.sha1(tag.encode("utf-8", "ignore")).hexdigest() + ".png")
+
+
+def prune_thumb_cache(limit: int = THUMB_CACHE_MAX) -> None:
+    try:
+        files = [e for e in os.scandir(thumb_cache_dir()) if e.name.endswith(".png")]
+        if len(files) <= limit:
+            return
+        files.sort(key=lambda e: e.stat().st_mtime)
+        for e in files[:len(files) - limit]:
+            os.remove(e.path)
+    except OSError:
+        pass
+
+
 DEFAULT_CONFIG = {
     "sim_version": "",            # MS_STORE | STEAM | CUSTOM
     "community_path": "",
@@ -77,7 +110,9 @@ DEFAULT_CONFIG = {
     "auto_disable_deps": True,    # turn dependencies off again when nothing enabled needs them
     "warn_sim_running": True,
     "close_after_launch": False,
-    "view": "list",               # list | grid | gallery
+    "view": "list",
+    "side_collapsed": [],
+    "livery_view": "grid",        # liveries: "grid" (cards) or "list"         # sidebar sections folded shut               # list | grid | gallery
     "layout_v2": False,           # list view became the default (moves older settings over once)
     "clean_saved": None,          # Clean Community: the add-ons to put back on Restore (None = not cleaned)
     "auto_refresh": True,         # rescan when folders change in Explorer
@@ -100,9 +135,6 @@ DEFAULT_CONFIG = {
     "backup_days": 0,             # automatic backup every N days (0 = off)
     "last_backup": 0,
     "copy_from_community": False, # copy + delete instead of move when taking folders out of Community
-    "official_enabled": False,    # link some add-ons into the real Official folder
-    "official_path": "",          # ...\Official\OneStore or ...\Official\Steam
-    "official_library": "",       # your folder for those add-ons
     "root_captions": {},          # library folder -> name shown in the sidebar
     "folder_colors": {},          # library folder -> colour
     "preset_folders": {},         # preset -> folders that were fully on when it was saved
@@ -128,7 +160,8 @@ def load_config() -> dict:
               "preset_lists", "install_paths", "folder_overrides"):
         if not isinstance(cfg.get(k), dict):
             cfg[k] = {}
-    for k in ("library_roots", "memory", "collapsed", "flat_roots", "past_install_paths", "livery_collapsed"):
+    for k in ("library_roots", "memory", "collapsed", "flat_roots", "past_install_paths", "livery_collapsed",
+              "side_collapsed"):
         if not isinstance(cfg.get(k), list):
             cfg[k] = []
     return cfg
@@ -434,6 +467,28 @@ def _key(name: str) -> str:
     return name.lower()
 
 
+_MANIFESTS: dict[str, tuple] = {}   # add-on path -> (manifest mtime_ns, size, fields): skips re-reading unchanged files
+
+
+def _manifest_fields(path: str):
+    """What the library needs from manifest.json, or None if there isn't one. Cached per file until it changes."""
+    mf = os.path.join(path, "manifest.json")
+    try:
+        st = os.stat(lp(mf))
+    except OSError:
+        return None
+    hit = _MANIFESTS.get(path)
+    if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2]
+    m = read_manifest(path)
+    deps = [d.get("name", "") for d in m.get("dependencies", []) if isinstance(d, dict)]
+    fields = dict(title=str(m.get("title") or "").strip(), creator=str(m.get("creator") or "").strip(),
+                  version=str(m.get("package_version") or ""), ctype=type_label(str(m.get("content_type") or "")),
+                  package_deps=[d for d in deps if d], mtime=st.st_mtime, build=built_for(m))
+    _MANIFESTS[path] = (st.st_mtime_ns, st.st_size, fields)
+    return fields
+
+
 def scan_library(roots: list[str], lm_dirs: list[str] | None = None) -> tuple[list[Addon], list[str]]:
     """Every add-on in the library roots, and every category folder (for the sidebar).
     Packages of MSFS Livery Manager are flagged (Addon.lm): they can be linked into Community like
@@ -454,19 +509,13 @@ def scan_library(roots: list[str], lm_dirs: list[str] | None = None) -> tuple[li
             for e in entries:
                 if not e.is_dir() or e.name.startswith((".", "_")) and e.name != "_":
                     continue
-                if os.path.isfile(os.path.join(e.path, "manifest.json")):
-                    m = read_manifest(e.path)
-                    deps = [d.get("name", "") for d in m.get("dependencies", []) if isinstance(d, dict)]
-                    try:
-                        mt = os.stat(os.path.join(e.path, "manifest.json")).st_mtime
-                    except OSError:
-                        mt = 0.0
+                f = _manifest_fields(e.path)
+                if f is not None:
                     addons.append(Addon(
                         key=_key(e.name), name=e.name, path=os.path.normpath(e.path), root=os.path.normpath(root),
-                        folder=os.path.normpath(cur), title=str(m.get("title") or "").strip(),
-                        creator=str(m.get("creator") or "").strip(), version=str(m.get("package_version") or ""),
-                        ctype=type_label(str(m.get("content_type") or "")), package_deps=[d for d in deps if d],
-                        mtime=mt, lm=is_livery_manager(e.name, e.path, lm_dirs), build=built_for(m)))
+                        folder=os.path.normpath(cur), title=f["title"], creator=f["creator"], version=f["version"],
+                        ctype=f["ctype"], package_deps=list(f["package_deps"]), mtime=f["mtime"],
+                        lm=is_livery_manager(e.name, e.path, lm_dirs), build=f["build"]))
                 else:
                     folders.append(os.path.normpath(e.path))
                     stack.append(e.path)
@@ -488,26 +537,12 @@ def scan_library(roots: list[str], lm_dirs: list[str] | None = None) -> tuple[li
 
 
 def scan_community(community: str, addons: list[Addon], roots: list[str],
-                   official: str | None = None, lm_dirs: list[str] | None = None) -> list[CommunityItem]:
-    """What's in Community (and links in the Official folder), and which add-ons are on.
-    Marks Addon.enabled in place."""
+                   lm_dirs: list[str] | None = None) -> list[CommunityItem]:
+    """What's in Community, and which add-ons are on. Marks Addon.enabled in place."""
     by_path = {norm(a.path): a for a in addons}
     out: list[CommunityItem] = []
     for a in addons:
         a.enabled = False
-    if official and os.path.isdir(official):
-        try:
-            for e in os.scandir(official):
-                if is_link(e.path):
-                    t = link_target(e.path)
-                    a = by_path.get(norm(t)) if t and os.path.isdir(t) else None
-                    if a:
-                        a.enabled, a.link_name = True, e.name
-                        out.append(CommunityItem(e.name, e.path, "official", t, a.key, a.display, a.ctype))
-                    elif not t or not os.path.isdir(t):
-                        out.append(CommunityItem(e.name, e.path, "broken", t))
-        except OSError:
-            pass
     try:
         entries = sorted(os.scandir(community), key=lambda e: e.name.lower())
     except OSError:
@@ -716,15 +751,6 @@ def resolve(cfg: dict, addons: dict[str, Addon], want_on: set[str], want_off: se
     return Plan(enable=sorted(final - current), disable=sorted(current - final))
 
 
-def dest_dir(cfg: dict, a: Addon, community: str) -> str:
-    """Where an add-on's link goes: Community, or the real Official folder for add-ons kept in the
-    custom Official library (Settings → Official folder)."""
-    off_lib, off = cfg.get("official_library"), cfg.get("official_path")
-    if cfg.get("official_enabled") and off_lib and off and under(a.path, off_lib):
-        return off
-    return community
-
-
 def apply_plan(cfg: dict, addons: dict[str, Addon], plan: Plan, community: str, progress=None) -> Result:
     res = Result()
     kind = cfg.get("link_type", "junction")
@@ -733,7 +759,7 @@ def apply_plan(cfg: dict, addons: dict[str, Addon], plan: Plan, community: str, 
     for k in plan.disable:
         a = addons[k]
         try:
-            remove_link(os.path.join(dest_dir(cfg, a, community), a.link_name or link_name_for(cfg, a)))
+            remove_link(os.path.join(community, a.link_name or link_name_for(cfg, a)))
             a.enabled = False
             res.done_off.append(k)
         except OSError as e:
@@ -745,7 +771,7 @@ def apply_plan(cfg: dict, addons: dict[str, Addon], plan: Plan, community: str, 
         a = addons[k]
         name = link_name_for(cfg, a)
         try:
-            create_link(os.path.join(dest_dir(cfg, a, community), name), a.path, kind)
+            create_link(os.path.join(community, name), a.path, kind)
             a.enabled = True
             a.link_name = name
             res.done_on.append(k)
@@ -824,7 +850,7 @@ def _not_lm(a: Addon, what: str) -> None:
 def delete_addon(cfg: dict, a: Addon, community: str) -> None:
     _not_lm(a, "delete")
     if a.enabled:
-        remove_link(os.path.join(dest_dir(cfg, a, community), a.link_name or link_name_for(cfg, a)))
+        remove_link(os.path.join(community, a.link_name or link_name_for(cfg, a)))
     _rmtree(a.path)
     if os.path.exists(a.path):
         raise OSError("some files are in use - close MSFS and try again")
@@ -837,7 +863,7 @@ def move_addon(cfg: dict, a: Addon, dest_folder: str, community: str) -> str:
     if os.path.exists(new):
         raise FileExistsError(f"“{a.name}” already exists in that folder")
     was_on = a.enabled
-    link = os.path.join(dest_dir(cfg, a, community), a.link_name or link_name_for(cfg, a))
+    link = os.path.join(community, a.link_name or link_name_for(cfg, a))
     if was_on:
         remove_link(link)
     try:
@@ -847,9 +873,7 @@ def move_addon(cfg: dict, a: Addon, dest_folder: str, community: str) -> str:
             create_link(link, a.path, cfg.get("link_type", "junction"))
         raise
     if was_on:
-        moved = Addon(a.key, a.name, new, a.root, dest_folder)
-        create_link(os.path.join(dest_dir(cfg, moved, community), os.path.basename(link)), new,
-                    cfg.get("link_type", "junction"))
+        create_link(link, new, cfg.get("link_type", "junction"))
     return new
 
 
@@ -870,9 +894,9 @@ def move_into_library(item: CommunityItem, dest_folder: str, cfg: dict) -> str:
 def move_to_community(cfg: dict, a: Addon, community: str) -> str:
     """Take an add-on out of the library and put the real folder in Community."""
     _not_lm(a, "manage")
-    dest = os.path.join(dest_dir(cfg, a, community), link_name_for(cfg, a))
+    dest = os.path.join(community, link_name_for(cfg, a))
     if a.enabled:
-        remove_link(os.path.join(dest_dir(cfg, a, community), a.link_name or link_name_for(cfg, a)))
+        remove_link(os.path.join(community, a.link_name or link_name_for(cfg, a)))
     if os.path.lexists(dest):
         raise FileExistsError(f"“{os.path.basename(dest)}” already exists in the Community folder")
     shutil.move(lp(a.path), lp(dest))
@@ -885,7 +909,7 @@ def rename_link(cfg: dict, a: Addon, new_name: str, community: str) -> None:
     if a.lm and new_name != a.name:
         raise LiveryManagerPackage("MSFS Livery Manager packages keep their own name in Community")
     if a.enabled and new_name and new_name != a.link_name:
-        dest = dest_dir(cfg, a, community)
+        dest = community
         target = os.path.join(dest, new_name)
         if os.path.lexists(target):
             raise FileExistsError(f"“{new_name}” already exists in the Community folder")

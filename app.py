@@ -22,7 +22,7 @@ from PIL import Image, ImageFilter, ImageTk
 import core
 import livery_core as lcore
 import sheets
-from liveries import LIV, LDEV, LiveryMixin, Root
+from liveries import LIV, LIV_ROW_H, LDEV, LiveryMixin, Root
 from kit import (ACCENT, BLUE_TEXT, GREEN, ORANGE, RED, TEXT, TEXT2, TEXT3, Button, Entry, UIKit,
                  Toggle, app_badge, glass, hex_rgb, icon, make_wallpaper, open_in_explorer, resource_path,
                  rgb_hex, rounded, round_thumb, shadow)
@@ -174,13 +174,14 @@ class App(LiveryMixin):
         self.root.bind_all("<Button-5>", lambda e: self._wheel_at(e, 120))
         self.root.bind("<Escape>", self._escape)
         self.root.bind("<Control-f>", lambda e: hasattr(self, "search") and self.search.entry.focus_set())
-        self.root.bind("<F5>", lambda e: self.refresh())
+        self.root.bind("<F5>", lambda e: self.refresh(full=True))
         self.root.bind("<Control-z>", lambda e: self.undo())
         self.root.bind("<Control-Z>", lambda e: self.undo())
         self.root.bind("<Control-a>", self._select_all_key)
         threading.Thread(target=self._watch_folders, daemon=True).start()
         self._liv_init()
         threading.Thread(target=self._thumb_worker, daemon=True).start()
+        threading.Thread(target=core.prune_thumb_cache, daemon=True).start()
         self.root.after(30, self._pump)
         self.root.after(200, self.first_run)
 
@@ -297,8 +298,6 @@ class App(LiveryMixin):
     # ================================================== data
     def roots(self) -> list[str]:
         r = [p for p in self.cfg["library_roots"] if p]
-        if self.cfg.get("official_enabled") and self.cfg.get("official_library"):
-            r.append(self.cfg["official_library"])
         # MSFS Livery Manager's install folders (outside Community) show up by themselves, so their
         # packages can be linked into Community - unless they're already inside a library folder.
         for d in self.lm_dirs:
@@ -318,11 +317,8 @@ class App(LiveryMixin):
             return True
         return False
 
-    def official_dir(self):
-        return self.cfg.get("official_path") if self.cfg.get("official_enabled") else None
-
-    def refresh(self, after=None, keep_scroll=True, quiet=False):
-        """Rescan the library and Community."""
+    def refresh(self, after=None, keep_scroll=True, quiet=False, full=False):
+        """Rescan the library and Community. full: also rescan liveries even if their folders look unchanged."""
         comm = self.cfg.get("community_path")
         self.scan_token += 1
         token = self.scan_token
@@ -333,14 +329,14 @@ class App(LiveryMixin):
             lm = core.livery_install_dirs(self.cfg)
             self.lm_dirs = lm
             addons, folders = core.scan_library(self.roots(), lm)
-            items = core.scan_community(comm, addons, self.roots(), self.official_dir(), lm) if comm else []
+            items = core.scan_community(comm, addons, self.roots(), lm) if comm else []
             official = set()
             for d in core.official_candidates(comm or ""):
                 try:
                     official |= {n.lower() for n in os.listdir(d)}
                 except OSError:
                     pass
-            installed, livs = self.liv_scan(comm, addons)
+            installed, livs = self.liv_scan(comm, addons, full)
             return addons, folders, items, lm, official, installed, livs
 
         def done(r):
@@ -363,19 +359,22 @@ class App(LiveryMixin):
             self._compute_problems()
             self._sig = self._signature()
             n_on = sum(a.enabled for a in self.addons)
-            if not quiet or after:
-                self.status_text = after or f"{len(self.addons)} add-ons · {n_on} in Community"
+            text = after if isinstance(after, str) else None
+            if not quiet or text:
+                self.status_text = text or f"{len(self.addons)} add-ons · {n_on} in Community"
             self._liv_after_scan()
             self.rebuild(keep_scroll=keep_scroll)
             self._start_sizes()
             self._link_livery_packages()
+            if callable(after):
+                after()
         self.bg(work, done)
 
     def rescan_links(self):
         """Quick: only re-read Community (after switching add-ons)."""
         comm = self.cfg.get("community_path")
         self.community = core.scan_community(comm, getattr(self, "all_addons", self.addons), self.roots(),
-                                             self.official_dir(), self.lm_dirs) if comm else []
+                                             self.lm_dirs) if comm else []
         self._compute_problems()
         self._sig = self._signature()
 
@@ -384,7 +383,7 @@ class App(LiveryMixin):
         self.problems = core.missing_deps(self.cfg, self.by_key, present)
 
     def _signature(self):
-        paths = list(self.folders) + [p for p in (self.cfg.get("community_path"), self.official_dir()) if p]
+        paths = list(self.folders) + [p for p in (self.cfg.get("community_path"),) if p]
         return core.dir_signature(paths)
 
     def _watch_folders(self):
@@ -585,11 +584,16 @@ class App(LiveryMixin):
         if by_type:
             rows.append(("head", "TYPES"))
             for t in core.TYPE_FILTERS:
-                if t in by_type:
+                if t in by_type and t != "Livery":          # livery packs are listed under LIVERIES
                     n_on = sum(a.enabled for a in by_type[t])
                     rows.append(("item", t, TYPE + t, f"{n_on}/{len(by_type[t])}", 0, TYPE_ICONS[t]))
         if self.cfg.get("community_path"):
-            rows += self._liv_side_rows()
+            liv_rows = self._liv_side_rows()
+            packs = by_type.get("Livery", [])
+            if packs:   # livery packs from elsewhere (not installed by the app) - switched like add-ons
+                liv_rows.insert(2, ("item", "Livery Packs", TYPE + "Livery",
+                                    f"{sum(a.enabled for a in packs)}/{len(packs)}", 0, "box"))
+            rows += liv_rows
         flat = [r for r in self.cfg.get("flat_roots", [])]
         side_folders = [f for f in self.folders if not any(core.under(f, r) for r in flat)
                         and not any(core.under(f, d) for d in self.lm_dirs)]
@@ -623,8 +627,7 @@ class App(LiveryMixin):
                 if depth == 0:
                     lm_roots = [d for d in self.lm_dirs if self.is_lm_root(d)]
                     label = self.cfg["root_captions"].get(f) or (
-                        "Official (bought)" if core.norm(f) == core.norm(self.cfg.get("official_library") or "")
-                        else ("MSFS Livery Manager" + (f" · {os.path.basename(f)}" if len(lm_roots) > 1 else ""))
+                        ("MSFS Livery Manager" + (f" · {os.path.basename(f)}" if len(lm_roots) > 1 else ""))
                         if self.is_lm_root(f) else os.path.basename(f.rstrip("\\/")) or f)
                 else:
                     label = os.path.basename(f)
@@ -641,7 +644,23 @@ class App(LiveryMixin):
                      str(len(self.community)), 0, "box"))
         rows.append(("item", "Dependencies", DEPS, "", 0, "link"))
         rows.append(("item", "Conflict Fixer", FIXER, "", 0, "warn"))
-        return rows
+        # foldable sections: a folded header hides everything up to the next header
+        folded = set(self.cfg.get("side_collapsed", []))
+        out, skip = [], False
+        for r in rows:
+            if r[0] == "head":
+                skip = r[1] in folded
+                out.append(r)
+            elif not skip:
+                out.append(r)
+        return out
+
+    def toggle_section(self, name):
+        col = list(self.cfg.get("side_collapsed", []))
+        col.remove(name) if name in col else col.append(name)
+        self.cfg["side_collapsed"] = col
+        self.save()
+        self._render_side_list()
 
     def _build_sidebar(self):
         W, H = self.size()
@@ -692,8 +711,18 @@ class App(LiveryMixin):
                 continue
             kind = r[0]
             if kind == "head":
+                folded = r[1] in self.cfg.get("side_collapsed", [])
+                ht = k.tag("shead")
+                self.c.create_rectangle(x0 + s(8), y + s(4), x0 + s(w - 8), y + s(28), fill="", outline="",
+                                              tags=tags + (ht,))
                 self.c.create_text(x0 + s(18), y + s(12), anchor="nw", text=r[1], fill=TEXT3,
-                                   font=k.font(10.5, "bold"), tags=tags)
+                                   font=k.font(10.5, "bold"), tags=tags + (ht,))
+                chev = "chevron" if folded else "chevron_down"
+                img = k.photo(("ico", chev, 10, (110, 110, 122)), lambda c=chev: icon(c, s(10), (110, 110, 122)))
+                self.c.create_image(x0 + s(w - 24), y + s(17), image=img, tags=tags + (ht,))
+                k.bind(ht, "<Button-1>", lambda e, n=r[1]: self.toggle_section(n))
+                self.c.tag_bind(ht, "<Enter>", lambda e: self.c.configure(cursor="hand2"))
+                self.c.tag_bind(ht, "<Leave>", lambda e: self.c.configure(cursor=""))
             elif kind in ("item", "action"):
                 _, label, view, right, depth, ic = r
                 on = view is not None and self.view == view
@@ -739,7 +768,7 @@ class App(LiveryMixin):
             on = [a for a in self.addons if a.enabled]
             sizes = [self.size_of(a) for a in on]
             known = sum(x for x in sizes if x)
-            txt = f"{len(on)} on · " + (core.human_size(known) + (" +" if None in sizes else "") + " active")
+            txt = f"{len(on)} in Community · " + (core.human_size(known) + (" +" if None in sizes else "") + " active")
             comm = self.cfg.get("community_path")
             free = core.free_space(comm) if comm else None
             if free is not None:
@@ -786,7 +815,7 @@ class App(LiveryMixin):
         return {ALL: "All Add-ons", ON: IN_C, OFF: OUT_C, ALWAYS: "Always On", DUPES: "Same Name",
                 MISSING: "Missing Dependencies", LMV: "MSFS Livery Manager",
                 COMMUNITY: "Community Folder", FIXER: "Conflict Fixer", DEPS: "Dependencies"}.get(v) or (
-            v[len(PRESET):] if v.startswith(PRESET) else v[len(TYPE):] if v.startswith(TYPE) else
+            v[len(PRESET):] if v.startswith(PRESET) else ("Livery Packs" if v == TYPE + "Livery" else v[len(TYPE):]) if v.startswith(TYPE) else
             (self.cfg["root_captions"].get(v[len(FOLDER):]) or
              ("MSFS Livery Manager" if self.is_lm_root(v[len(FOLDER):]) else
               os.path.basename(v[len(FOLDER):].rstrip("\\/")))))
@@ -810,7 +839,8 @@ class App(LiveryMixin):
         Button(k, bx, s(28), 36, 36, "", "glass", icon_name="more", command=lambda: self.main_menu(bx + s(36)),
                tags=T)
         bx -= s(46)
-        Button(k, bx, s(28), 36, 36, "", "glass", icon_name="refresh", command=self.refresh, tags=T)
+        Button(k, bx, s(28), 36, 36, "", "glass", icon_name="refresh", command=lambda: self.refresh(full=True),
+               tags=T)
         if self.is_addon_view():
             bx -= s(110)
             cont = k.photo(("seg", 102, 36), lambda: rounded(s(102), s(36), s(10), (255, 255, 255, 16),
@@ -820,6 +850,15 @@ class App(LiveryMixin):
                 Button(k, bx + s(4 + i * 32), s(32), 30, 28, "", "chip_on" if self.cfg.get("view") == mode
                        else "chip", icon_name=ic, icon_size=14, radius=7,
                        command=lambda m=mode: self.set_layout(m), tags=T)
+        elif self.is_livery_view():
+            bx -= s(78)
+            cont = k.photo(("seg", 70, 36), lambda: rounded(s(70), s(36), s(10), (255, 255, 255, 16),
+                                                             (255, 255, 255, 26)))
+            self.c.create_image(bx, s(28), anchor="nw", image=cont, tags=T)
+            for i, mode in enumerate(("grid", "list")):
+                Button(k, bx + s(4 + i * 32), s(32), 30, 28, "", "chip_on" if self.cfg.get("livery_view") == mode
+                       else "chip", icon_name=mode, icon_size=14, radius=7,
+                       command=lambda m=mode: self.set_livery_layout(m), tags=T)
         title = self.view_title()
         tf = k.font(28, "bold", "display")
         room = (bx - s(10) - self.gx) / k.scale             # unscaled space left for title + search
@@ -902,7 +941,7 @@ class App(LiveryMixin):
         state_chips = v in (ALL, ALWAYS, DUPES, MISSING, LMV) or v.startswith((FOLDER, PRESET, TYPE))
         if v.startswith(PRESET):
             name = v[len(PRESET):]
-            full = [("Apply Preset", "check"), ("Add On Top", None), ("Turn Off", None), ("Edit", None), ("", "more")]
+            full = [("Apply Preset", "check"), ("Add On Top", None), ("Remove", None), ("Edit", None), ("", "more")]
             short = [("Apply", "check"), ("Add", None), ("Remove", None), ("Edit", None), ("", "more")]
         else:
             more = [("", "more")] if v.startswith(FOLDER) else []
@@ -1003,11 +1042,11 @@ class App(LiveryMixin):
         s = self.kit.s
         counts = {"All": len(self.community)}
         names = {"Linked": "managed", "Real Folders": "folder", "Broken": "broken", "Other Tools": "external",
-                 "Official": "official", "Livery Manager": "livery_manager"}
+                 "Livery Manager": "livery_manager"}
         for lbl, kind in names.items():
             counts[lbl] = sum(1 for i in self.community if i.kind == kind)
-        values = [lbl for lbl in ["All", "Linked", "Real Folders", "Livery Manager", "Other Tools", "Broken",
-                                  "Official"] if lbl == "All" or counts[lbl]]
+        values = [lbl for lbl in ["All", "Linked", "Real Folders", "Livery Manager", "Other Tools", "Broken"]
+                  if lbl == "All" or counts[lbl]]
         self._chip_row(self.gx, s(100), values, self.comm_filter if self.comm_filter in values else "All",
                        self.set_comm_filter)
         W, _ = self.size()
@@ -1084,7 +1123,7 @@ class App(LiveryMixin):
         v = self.view
         if v == COMMUNITY:
             kind_of = {"Linked": "managed", "Real Folders": "folder", "Broken": "broken", "Other Tools": "external",
-                       "Official": "official", "Livery Manager": "livery_manager"}
+                       "Livery Manager": "livery_manager"}
             q = self.search.get().strip().lower() if hasattr(self, "search") else ""
             self.items = [i for i in self.community
                           if (self.comm_filter == "All" or i.kind == kind_of.get(self.comm_filter))
@@ -1107,7 +1146,7 @@ class App(LiveryMixin):
             count_txt = f"{len(self.items)} add-ons with dependencies or conflicts"
         elif self.is_livery_view():
             self.items = self.liv_filtered()
-            self.kind = "livery"
+            self.kind = "livery_list" if self.cfg.get("livery_view") == "list" else "livery"
             n = len(self.items)
             total = sum(1 for l in self.liveries if l.aircraft in set(self.visible_aircraft()))
             hidden = sum(l.hidden for l in self.items)
@@ -1127,6 +1166,9 @@ class App(LiveryMixin):
         k = self.kit
         if self.kind == "livery":
             self._liv_geometry()
+        elif self.kind == "livery_list":
+            self.cols, self.gap = 1, 0
+            self.item_h = s(LIV_ROW_H) + s(6)
         elif self.kind in ("grid", "gallery"):
             mn, gap = (CARD_MIN, CARD_GAP) if self.kind == "grid" else (TILE_MIN, TILE_GAP)
             self.cols = max(1, (self.gw + s(gap)) // (s(mn) + s(gap)))
@@ -1177,7 +1219,8 @@ class App(LiveryMixin):
             self._restack()
             return
         draw = {"grid": self._card, "gallery": self._tile, "list": self._row, "community": self._comm_row,
-                "fixer": self._fixer_row, "deps": self._deps_row, "livery": self._liv_card}[self.kind]
+                "fixer": self._fixer_row, "deps": self._deps_row, "livery": self._liv_card,
+                "livery_list": self._liv_row}[self.kind]
         if self.kind == "list":
             self._cols = self.list_columns()
         lo, hi = self.scroll_y - self.item_h, self.scroll_y + H - self.content_top + self.item_h
@@ -1238,7 +1281,7 @@ class App(LiveryMixin):
         elif v == DEPS:
             t1, t2 = "No dependencies yet", "Open an add-on and choose what it needs under Dependencies."
         elif v == COMMUNITY:
-            t1, t2 = "Community is empty", "Turn on add-ons and their links appear here."
+            t1, t2 = "Community is empty", "Add add-ons to Community and their links appear here."
         elif not self.roots():
             t1, t2 = "Add your add-ons folder", "Settings → Library: choose the folder that holds your add-ons."
         elif not self.addons:
@@ -1590,6 +1633,14 @@ class App(LiveryMixin):
                 self.toast("Nothing to undo.")
             return
         label, prev = self.undo_stack.pop()
+        if isinstance(prev, tuple) and prev[0] == "liv":      # a livery Hide / Show
+            _, liv, hide = prev
+            if os.path.isdir(liv.path) and liv.hidden == hide:
+                self.set_livery_hidden(liv, not hide, record=False)
+                self.toast(f"Undone - {liv.name} is {'back in the sim' if hide else 'hidden again'}.")
+            else:
+                self.toast("Can't undo - that livery has moved since.")
+            return
         cur = {a.key for a in self.addons if a.enabled}
         plan = core.Plan(enable=sorted(k for k in prev - cur if k in self.by_key), disable=sorted(cur - prev))
         self.change(set(), set(), plan=plan, record=False,
@@ -1947,7 +1998,6 @@ class App(LiveryMixin):
         cy = y + s(ROW_H) / 2
         label, col = {"managed": ("Linked by Addon Manager", GREEN), "external": ("Link from another tool", BLUE_TEXT),
                       "broken": ("Broken link", RED), "folder": ("Real folder in Community", ORANGE),
-                      "official": ("Linked in Official folder", GREEN),
                       "livery_manager": ("Managed by MSFS Livery Manager", LM_PURPLE)}[item.kind]
         liv_pkg = item.kind == "managed" and item.addon_key in self.by_key and self.by_key[item.addon_key].lm
         if liv_pkg:
@@ -1975,7 +2025,7 @@ class App(LiveryMixin):
         elif item.kind == "folder":
             Button(k, xr - s(150), cy - s(15), 150, 30, "Move to Library…", "glass", font=font,
                    command=lambda: self.move_into_library(item), tags=tags)
-        elif item.kind in ("managed", "official") and item.addon_key in self.by_key and not liv_pkg:
+        elif item.kind == "managed" and item.addon_key in self.by_key and not liv_pkg:
             Button(k, xr - s(96), cy - s(15), 96, 30, "Remove", "glass", font=font,
                    command=lambda: self.switch(self.by_key[item.addon_key], False), tags=tags)
         else:
@@ -2094,11 +2144,26 @@ class App(LiveryMixin):
                 continue
             key = (tp, w, h)
             if key not in self.thumb_photos:
-                try:
-                    im = round_thumb(tp, s(w), s(h), s(10))
-                except Exception:  # noqa: BLE001
-                    self.thumb_paths[path] = ""
-                    continue
+                cached = core.thumb_cache_file(tp, s(w), s(h))
+                im = None
+                if cached and os.path.isfile(cached):
+                    try:
+                        im = Image.open(cached)
+                        im.load()
+                    except Exception:  # noqa: BLE001
+                        im = None
+                if im is None:
+                    try:
+                        im = round_thumb(tp, s(w), s(h), s(10))
+                    except Exception:  # noqa: BLE001
+                        self.thumb_paths[path] = ""
+                        continue
+                    if cached:
+                        try:
+                            im.save(cached + ".tmp", "PNG")
+                            os.replace(cached + ".tmp", cached)
+                        except OSError:
+                            pass
             else:
                 im = None
             self.ui(lambda k_=key, it=item, g=gen, i=im: self._set_thumb(k_, it, g, i))
@@ -2212,8 +2277,9 @@ class App(LiveryMixin):
 
     def all_off(self):
         keys = {a.key for a in self.addons if a.enabled and not self.m(a).get("persistent")}
-        self.confirm("Turn everything off?", f"{len(keys)} add-ons will be turned off. Always-on add-ons stay on.",
-                     "Turn Off", lambda: self.change(set(), keys))
+        self.confirm("Remove everything from Community?", f"{len(keys)} add-ons will be taken out of Community. "
+                     "Always-on add-ons and liveries stay. Nothing is deleted.", "Remove",
+                     lambda: self.change(set(), keys))
 
     # ---- memory slot
     def save_memory(self):
@@ -2257,7 +2323,7 @@ class App(LiveryMixin):
     def apply_preset(self, name, mode):
         on, off = core.preset_plan(self.cfg, self.by_key, name, mode)
         self.change(on, off, explicit=set() if mode != "replace" else set(),
-                    after=lambda: self.set_status(f"Preset “{name}” {'applied' if mode == 'replace' else 'added' if mode == 'add' else 'turned off'}."))
+                    after=lambda: self.set_status(f"Preset “{name}” {'applied' if mode == 'replace' else 'added' if mode == 'add' else 'removed from Community'}."))
 
     def preset_menu(self, name, x, y=None, align="right"):
         s = self.kit.s
@@ -2397,7 +2463,7 @@ class App(LiveryMixin):
             ("Selection", None, "header"),
             ("Save Current Selection", self.save_memory),
             ("Restore Saved Selection", self.restore_memory),
-            ("Turn Everything Off…", self.all_off),
+            ("Remove Everything From Community…", self.all_off),
             ("Undo Last Change", self.undo) if self.undo_stack else ("Nothing to Undo", None),
             None,
             ("Restore Community", self.restore_clean) if self.cfg.get("clean_saved") is not None
@@ -2451,8 +2517,8 @@ class App(LiveryMixin):
         if flag == "persistent" and val and not a.enabled:
             self.change({a.key}, set(), explicit={a.key})
         elif flag == "never" and val and a.enabled:
-            self.confirm("Turn it off now?", f"{self.caption(a)} is on. Turn it off now?", "Turn Off",
-                         lambda: self.change(set(), {a.key}), cancel_text="Leave On",
+            self.confirm("Remove it from Community now?", f"{self.caption(a)} is in Community. Take it out now?", "Remove",
+                         lambda: self.change(set(), {a.key}), cancel_text="Leave It",
                          on_cancel=lambda: self.rebuild(keep_scroll=True))
         else:
             self.rebuild(keep_scroll=True)

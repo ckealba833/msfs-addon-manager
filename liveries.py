@@ -14,7 +14,7 @@ import tkinter as tk
 
 import core
 import livery_core as lcore
-from kit import ACCENT, TEXT, TEXT3, Button, glass, icon, open_in_explorer, rgb_hex, rounded
+from kit import ACCENT, TEXT, TEXT2, TEXT3, Button, glass, icon, open_in_explorer, rgb_hex, rounded
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -25,6 +25,8 @@ except Exception:  # noqa: BLE001
 LIV = "liv:"            # views: "liv:All", "liv:dev:PMDG", "liv:PMDG 737-800"
 LDEV = "dev:"
 LIV_CARD_MIN, LIV_EXTRA, LIV_GAP = 260, 168, 18
+LIV_ROW_H = 56                     # list view row height (unscaled)
+LIV_NAME_MIN = 220                 # the name column never gets narrower than this
 
 
 if HAS_DND:
@@ -98,15 +100,38 @@ class LiveryMixin:
             return None
         return set(self.installed_ac)
 
-    def liv_scan(self, comm, addons=()):
+    def _liv_sig(self, comm, library, livs):
+        """Fingerprint of every folder the livery scan depends on: Community, the install folders, and
+        the folders holding each livery (and the ones above them). Moving, adding or deleting a livery
+        changes one of their timestamps; nothing else needs a rescan."""
+        extra = lcore.extra_install_roots(self.cfg)
+        paths = {comm, *extra}
+        for l in livs:
+            vendor = os.path.dirname(l.path)
+            paths |= {vendor, os.path.dirname(vendor), os.path.dirname(os.path.dirname(vendor)), l.package_dir,
+                      os.path.join(l.package_dir, lcore.HIDDEN_DIR)}
+        for root in extra:
+            try:
+                paths |= {e.path for e in os.scandir(root) if e.is_dir()}
+            except OSError:
+                pass
+        return (tuple(sorted(library)), repr(sorted(self.cfg.get("folder_overrides", {}).items())),
+                core.dir_signature(sorted(p for p in paths if p)))
+
+    def liv_scan(self, comm, addons=(), full=False):
         """Runs in the refresh thread: (installed aircraft, liveries). Aircraft in the add-on library
-        count as installed even while they're switched off."""
+        count as installed even while they're switched off. Reuses the last result while none of the
+        livery folders changed (a full refresh always rescans)."""
         if not comm or not os.path.isdir(comm):
             return {}, []
         try:
             library = [(a.name, a.path) for a in addons if a.ctype == "Aircraft" and not a.lm]
+            cache = getattr(self, "_liv_cache", None)
+            if not full and cache and cache[0] == self._liv_sig(comm, library, cache[2]):
+                return cache[1], cache[2]
             installed = lcore.detect_installed_aircraft(comm, library)
             livs = lcore.scan_installed(comm, self.cfg.get("folder_overrides", {}), lcore.extra_install_roots(self.cfg))
+            self._liv_cache = (self._liv_sig(comm, library, livs), installed, livs)
             return installed, livs
         except Exception:  # noqa: BLE001
             return {}, []
@@ -285,6 +310,83 @@ class LiveryMixin:
         Button(k, x + s(cw - 12 - 82), by, 82, 30, "Delete", "danger", icon_name="trash", icon_size=14, font=bf,
                command=lambda: self.confirm_delete_livery(liv), tags=tags)
 
+    # ================================================== list rows
+    def set_livery_layout(self, mode):
+        self.cfg["livery_view"] = mode
+        self.save()
+        self.rebuild()
+
+    def _liv_columns(self):
+        """List columns that fit: name always, then registration, variant and source while there's room."""
+        s = self.kit.s
+        w = self.gw / self.kit.scale
+        fixed = 12 + 72 + 14          # left pad + thumbnail + gap
+        actions = 3 * 36 + 12
+        room = w - fixed - actions
+        cols = []
+        for title, cw in (("Registration", 110), ("Variant", 230), ("Source", 200)):
+            if room - cw >= LIV_NAME_MIN:
+                cols.append((title, cw))
+                room -= cw
+        name_w = room
+        x = self.gx + s(fixed)
+        out = [("Name", x, name_w)]
+        x += s(name_w)
+        for title, cw in cols:
+            out.append((title, x, cw))
+            x += s(cw)
+        return out, self.gx + self.gw - s(actions)
+
+    def _liv_row(self, liv: lcore.InstalledLivery, x, y):
+        s, k = self.kit.s, self.kit
+        tags = self._row_panel(y, LIV_ROW_H)
+        cols, ax = self._liv_columns()
+        cy = y + s(LIV_ROW_H) / 2
+        tw, th = 72, 40
+        tx, ty = self.gx + s(12), cy - s(th) / 2
+        ph = k.photo(("thumbph", tw, th), lambda: rounded(s(tw), s(th), s(8), (255, 255, 255, 14)))
+        item = self.c.create_image(tx, ty, anchor="nw", image=ph, tags=tags)
+        if liv.thumbnail:
+            self.thumb_paths[liv.path] = liv.thumbnail
+            key = (liv.thumbnail, tw, th)
+            if key in self.thumb_photos:
+                self.c.itemconfigure(item, image=self.thumb_photos[key])
+            else:
+                self.thumb_jobs.put((liv.path, tw, th, item, self.grid_gen))
+        else:
+            pl = k.photo(("ico", "plane", 20, (90, 92, 110)), lambda: icon("plane", s(20), (90, 92, 110)))
+            self.c.create_image(tx + s(tw) / 2, cy, image=pl, tags=tags + ("thumbicon",))
+        if liv.hidden:
+            dim = k.photo(("thumbdim", tw, th), lambda: rounded(s(tw), s(th), s(8), (18, 18, 20, 150)))
+            self.c.create_image(tx, ty, anchor="nw", image=dim, tags=tags)
+            eo = k.photo(("ico", "eye_off", 14, (255, 255, 255)), lambda: icon("eye_off", s(14), (255, 255, 255)))
+            self.c.create_image(tx + s(tw) / 2, cy, image=eo, tags=tags)
+        _, nx, nw = cols[0]
+        nf = k.font(13, kind="semibold")
+        self.c.create_text(nx, cy - s(8), anchor="w", text=k.truncate(liv.name, nf, s(nw - 12)),
+                           fill="#C9C9D1" if liv.hidden else TEXT, font=nf, tags=tags)
+        shown = {t for t, _x, _w in cols}
+        sub = [liv.aircraft]
+        if "Variant" not in shown and liv.variant:
+            sub.append(liv.variant)
+        if "Registration" not in shown and liv.atc_id:
+            sub.append(liv.atc_id)
+        if liv.hidden:
+            sub.append("Hidden · not in the sim")
+        self.c.create_text(nx, cy + s(10), anchor="w", text=k.truncate("  ·  ".join(sub), k.font(11), s(nw - 12)),
+                           fill=rgb_hex((255, 190, 90)) if liv.hidden else TEXT3, font=k.font(11), tags=tags)
+        source = "Installed by Addon Manager" if liv.managed else lcore.source_label(liv.package, liv.package_dir)
+        vals = {"Registration": liv.atc_id or "-", "Variant": liv.variant or "-", "Source": source}
+        for title, cx, cw in cols[1:]:
+            self.c.create_text(cx, cy, anchor="w", text=k.truncate(vals[title], k.font(12), s(cw - 12)),
+                               fill=TEXT2, font=k.font(12), tags=tags)
+        Button(k, ax + s(6), cy - s(14), 32, 28, "", "plain", icon_name="folder", icon_size=14,
+               command=lambda: open_in_explorer(liv.path), tags=tags)
+        Button(k, ax + s(42), cy - s(14), 32, 28, "", "plain", icon_name="eye" if liv.hidden else "eye_off",
+               icon_size=14, command=lambda: self.set_livery_hidden(liv, not liv.hidden), tags=tags)
+        Button(k, ax + s(78), cy - s(14), 32, 28, "", "plain", icon_name="trash", icon_size=14,
+               command=lambda: self.confirm_delete_livery(liv), tags=tags)
+
     def _liv_empty(self):
         sel = self.liv_sel()
         dnd = "Drop livery zips anywhere in the window, or click Install Liveries."
@@ -319,7 +421,7 @@ class LiveryMixin:
                      lambda also: self._delete_livery(liv, options if also else []), danger=True,
                      switch=("Also delete its options", "\n".join(o.label for o in options), False))
 
-    def set_livery_hidden(self, liv, hide):
+    def set_livery_hidden(self, liv, hide, record=True):
         if self.busy_hide:
             return
         self.busy_hide = True
@@ -327,13 +429,21 @@ class LiveryMixin:
 
         def work():
             try:
-                return lcore.set_hidden(liv, hide, self.cfg.get("community_path"), self.cfg.get("folder_overrides", {}))
+                return True, lcore.set_hidden(liv, hide, self.cfg.get("community_path"),
+                                              self.cfg.get("folder_overrides", {}))
             except OSError as e:
-                return f"Couldn't {'hide' if hide else 'show'} {liv.name}: {e}"
+                return False, f"Couldn't {'hide' if hide else 'show'} {liv.name}: {e}"
 
-        def done(msg):
+        def done(res):
+            ok, msg = res
             self.busy_hide = False
-            self.refresh(after=str(msg), quiet=True)
+            if ok and record:
+                label = f"{'Hidden' if hide else 'Shown'}: {liv.name}"
+                self.undo_stack = (self.undo_stack + [(label, ("liv", liv, hide))])[-25:]
+                self.set_status(str(msg))
+                self.refresh(full=True, after=lambda: self.toast(label, undo=True), quiet=True)
+            else:
+                self.refresh(full=True, after=str(msg), quiet=True)
         self.bg(work, done)
 
     def _delete_livery(self, liv, options=()):
@@ -344,7 +454,7 @@ class LiveryMixin:
                 return lcore.delete_livery(liv, options)
             except OSError as e:
                 return f"Couldn't delete {liv.name}: {e}"
-        self.bg(work, lambda msg: self.refresh(after=str(msg), quiet=True))
+        self.bg(work, lambda msg: self.refresh(full=True, after=str(msg), quiet=True))
 
     def offer_organise(self, auto=False):
         todo = [l for l in self.liveries if lcore.needs_organising(l, self.cfg)]
@@ -370,7 +480,7 @@ class LiveryMixin:
         """After an install folder changed: offer to move liveries now in the wrong folder."""
         todo = [l for l in self.liveries if lcore.in_wrong_folder(l, self.cfg)]
         if not todo:
-            self.refresh(quiet=True)
+            self.refresh(full=True, quiet=True)
             return False
         lines = []
         for dev in lcore.DEVELOPERS:
@@ -386,7 +496,7 @@ class LiveryMixin:
                      "Center and the Fenix Installer stay where they are. If you keep them where they are, they "
                      "still show in the library.\n\nClose MSFS first.",
                      "Move", lambda: self._organise_liveries(todo), cancel_text="Don't Move",
-                     on_cancel=lambda: self.refresh(quiet=True))
+                     on_cancel=lambda: self.refresh(full=True, quiet=True))
         return True
 
     def _dismiss_organise(self):
@@ -406,7 +516,7 @@ class LiveryMixin:
         def done(report):
             ok = report.installed and not report.errors
             self.alert("Liveries organised" if ok else "Organise finished with issues", report.summary("Moved"))
-            self.refresh(quiet=True)
+            self.refresh(full=True, quiet=True)
         self.bg(work, done)
 
     # ================================================== auto-link livery packages

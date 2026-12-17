@@ -489,8 +489,8 @@ class AddonSheet(Sheet):
         if self.flags["persistent"] and not a.enabled:
             self.app.change({a.key}, set(), explicit={a.key})
         elif self.flags["never"] and a.enabled:
-            self.app.confirm("Turn it off now?", f"{self.app.caption(a)} is set to Never enable but is on.",
-                             "Turn Off", lambda: self.app.change(set(), {a.key}), cancel_text="Leave On",
+            self.app.confirm("Remove it from Community now?", f"{self.app.caption(a)} is set to Never enable but is "
+                             "in Community.", "Remove", lambda: self.app.change(set(), {a.key}), cancel_text="Leave It",
                              on_cancel=lambda: self.app.rebuild(keep_scroll=True))
         else:
             self.app.rebuild(keep_scroll=True)
@@ -691,7 +691,7 @@ class MultiPresetSheet(Sheet):
         by = H - 58
         self.button(540 - 28 - 130, by, 130, 34, "Apply", "primary", command=lambda: self.go("replace"))
         self.button(540 - 28 - 130 - 8 - 120, by, 120, 34, "Add On Top", "glass", command=lambda: self.go("add"))
-        self.button(540 - 28 - 130 - 8 - 120 - 8 - 100, by, 100, 34, "Turn Off", "glass",
+        self.button(540 - 28 - 130 - 8 - 120 - 8 - 100, by, 100, 34, "Remove", "glass",
                     command=lambda: self.go("remove"))
 
     def _row(self, i, x, y, tags):
@@ -813,7 +813,7 @@ class LaunchSheet(Sheet):
 
 class SettingsSheet(Sheet):
     W = 680
-    TABS = ["General", "Library", "Liveries", "Launch", "Official Folder", "Backup"]
+    TABS = ["General", "Library", "Liveries", "Launch", "Backup"]
 
     def __init__(self, app):
         H = min(640, int(app.size()[1] / app.kit.scale) - 40)
@@ -823,8 +823,7 @@ class SettingsSheet(Sheet):
         self.v = {k: c.get(k) for k in ("sim_version", "community_path", "link_type", "auto_disable_deps",
                                         "warn_sim_running", "copy_from_community", "hide_empty_folders",
                                         "preset_auto_new", "launch_target", "launch_exe", "fast_launch",
-                                        "ask_preset_on_launch", "close_after_launch", "official_enabled",
-                                        "official_path", "official_library", "backup_dir", "backup_days",
+                                        "ask_preset_on_launch", "close_after_launch", "backup_dir", "backup_days",
                                         "auto_refresh", "show_all_aircraft")}
         self.folder_values: dict[str, str] = {}      # typed aircraft folder names, kept while switching tabs
         self.folder_entries: dict = {}
@@ -871,7 +870,7 @@ class SettingsSheet(Sheet):
                    command=lambda tt=t: self._set_tab(tt), tags=(self.tag, self.tabs_tag))
             x += w + 6
         {"General": self._general, "Library": self._library, "Launch": self._launch,
-         "Official Folder": self._official, "Backup": self._backup, "Liveries": self._liveries}[self.tab](110)
+         "Backup": self._backup, "Liveries": self._liveries}[self.tab](110)
 
     def _set_tab(self, t):
         if t != self.tab:
@@ -951,8 +950,8 @@ class SettingsSheet(Sheet):
                  width=W - 56)
         y += 100
         self.group(28, y, W - 56, 4 * 54)
-        rows = (("auto_disable_deps", "Turn off unused dependencies",
-                 "When nothing that needs a library is on any more, turn the library off too"),
+        rows = (("auto_disable_deps", "Remove unused dependencies",
+                 "When nothing that needs a library is in Community any more, take the library out too"),
                 ("warn_sim_running", "Warn when MSFS is running", "Ask before switching add-ons while the sim runs"),
                 ("preset_auto_new", "New add-ons join folder presets",
                  "If a folder was fully on when a preset was saved, add-ons added to it later join the preset"),
@@ -1104,28 +1103,6 @@ class SettingsSheet(Sheet):
                                    tags=self.T())
             self.switch(44, y + i * 54 + 9, W - 88, key, label, detail)
 
-    def _official(self, y):
-        W = self.W
-        self.txt(28, y, "Advanced. Move add-ons you bought out of MSFS's Official folder into a folder of your own "
-                        "(e.g. on another drive) and switch them like any other add-on - their links go into the real "
-                        "Official folder instead of Community. Turned-off ones look missing to the sim, which may "
-                        "offer to download them again: that's expected.", 12, TEXT2, width=W - 56)
-        y += 92
-        self.group(28, y, W - 56, 58)
-        self.switch(44, y + 9, W - 88, "official_enabled", "Link add-ons into the Official folder", "")
-        y += 76
-        self.sec(28, y, "MSFS Official folder")
-        self.field("official_path", 28, y + 18, W - 56 - 220, "…\\Official\\OneStore  or  …\\Official\\Steam")
-        self.btn(W - 28 - 210, y + 18, 100, "Browse…", lambda: self._browse("official_path", "Select the Official "
-                                                                             "folder (OneStore or Steam)"))
-        self.btn(W - 28 - 104, y + 18, 104, "Auto-detect", self._detect_official)
-        y += 70
-        self.sec(28, y, "Your folder for these add-ons")
-        self.field("official_library", 28, y + 18, W - 56 - 110, "e.g. D:\\MSFS Official Addons")
-        self.btn(W - 28 - 100, y + 18, 100, "Browse…", lambda: self._browse("official_library",
-                                                                             "Choose your folder for Official add-ons"))
-        self.txt(28, y + 60, "Must not be inside one of your other library folders.", 11.5, TEXT3)
-
     def _backup(self, y):
         W = self.W
         self.txt(28, y, "Backs up your settings: presets, tags, dependencies, captions and folders (not the add-ons "
@@ -1170,15 +1147,6 @@ class SettingsSheet(Sheet):
         else:
             self.app.alert("Couldn't find it", "The Community folder couldn't be found automatically. Use Browse….")
 
-    def _detect_official(self):
-        self._read_fields()
-        c = core.official_candidates(self.v.get("community_path") or "")
-        if c:
-            self.v["official_path"] = c[0]
-            self._draw()
-        else:
-            self.app.alert("Couldn't find it", "No Official\\OneStore or Official\\Steam folder next to Community.")
-
     def _add_root(self):
         self._read_fields()
         d = filedialog.askdirectory(parent=self.app.root, title="Choose a folder that holds your add-ons")
@@ -1208,7 +1176,8 @@ class SettingsSheet(Sheet):
     def _remove_root(self, r):
         on = [a for a in self.app.addons if a.enabled and core.under(a.path, r)]
         if on:
-            self.app.alert("Add-ons are on", f"{len(on)} add-ons in this folder are on. Turn them off first, or their "
+            self.app.alert("Add-ons are in Community", f"{len(on)} add-ons in this folder are in Community. Remove them "
+                           "first, or their "
                            "links stay in Community.")
             return
         self._read_fields()
@@ -1244,7 +1213,7 @@ class SettingsSheet(Sheet):
                 self.app.alert("Couldn't restore", str(e))
                 return
             self.close()
-            self.app.refresh()
+            self.app.refresh(full=True)
         self.app.confirm("Restore settings?", "Your current presets, tags and settings are replaced by the backup.",
                          "Restore", go, danger=True)
 
@@ -1254,21 +1223,6 @@ class SettingsSheet(Sheet):
         comm = v.get("community_path") or ""
         if comm and not os.path.isdir(comm):
             app.alert("Folder not found", "That Community folder doesn't exist.")
-            return
-        if v.get("official_enabled"):
-            if not v.get("official_path") or not os.path.isdir(v["official_path"]):
-                app.alert("Official folder not found", "Set the MSFS Official folder (Official Folder tab).")
-                return
-            lib = v.get("official_library") or ""
-            if not lib or not os.path.isdir(lib):
-                app.alert("Folder not found", "Choose your folder for Official add-ons (Official Folder tab).")
-                return
-            if any(core.under(lib, r) or core.under(r, lib) for r in v["library_roots"]):
-                app.alert("Overlapping folders", "Your Official add-ons folder can't be inside another library folder.")
-                return
-        elif cfg.get("official_enabled") and any(i.kind == "official" for i in app.community):
-            app.alert("Official add-ons are on", "Turn off the add-ons linked into the Official folder before "
-                      "switching this off - and move them back into Official if MSFS should find them again.")
             return
         community = v.get("community_path") or ""
         old = cfg.get("folder_overrides", {})
@@ -1285,7 +1239,7 @@ class SettingsSheet(Sheet):
             cfg[k_] = val
         app.save()
         self.close()
-        app.refresh()
+        app.refresh(full=True)
         if changed_link_type and any(a.enabled for a in app.addons):
             app.alert("Link type changed", "New links use the new type. Add-ons already on keep their current links "
                       "(both work) until you switch them off and on again.")
@@ -1613,7 +1567,7 @@ class InstallSheet(Sheet):
             self._render_list()
         self.app.alert("Installation complete" if ok and not report.errors else "Installation finished with issues",
                        report.summary())
-        self.app.refresh()
+        self.app.refresh(full=True)
 
 
 class PickAircraftSheet(Sheet):

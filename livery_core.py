@@ -2053,6 +2053,8 @@ def set_hidden(liv: InstalledLivery, hide: bool, community: str, overrides: dict
     else:
         _tidy_package(liv, "")   # leave the old package tidy (or remove it if now empty)
     write_layout(pkg_dir)
+    # the object now points at where the livery went, so the move can be undone with it
+    liv.path, liv.package_dir, liv.package, liv.hidden = dest, pkg_dir, os.path.basename(pkg_dir), hide
     return f"Hidden from the sim: {liv.name}" if hide else f"Back in the sim: {liv.name}"
 
 

@@ -29,7 +29,9 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
   detected from each `livery.cfg` (PMDG 737/777/DC-6, Fenix A319/A320/A321, iniBuilds A300/A340/A350/A380).
 - **LIVERIES** in the sidebar: all liveries, by developer and aircraft, with thumbnails, search and
   the aircraft's filters (PMDG configuration, winglets, 777 engines; Fenix engines and wingtips...).
-- **Hide / Show** a livery without deleting it, **Delete** (optionally with its options files),
+  Cards or a compact list (registration, variant, source). **Livery Packs** lists livery add-ons from
+  your library that weren't installed by the app - they're added to Community like any add-on.
+- **Hide / Show** a livery without deleting it (undo with the toast or Ctrl+Z), **Delete** (optionally with its options files),
   **Organise** liveries installed some other way into one folder per aircraft.
 - **Install folders:** Community, one folder of your own, or one per developer. Folders outside
   Community are linked in automatically - there's nothing to switch on.
@@ -39,14 +41,14 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 
 - **Built for:** each add-on shows whether it was built for MSFS 2024 or is an MSFS 2020 package
   running in compatibility (read from its manifest.json), with a matching filter.
-- **Types:** the sidebar sorts every add-on by type (Aircraft, Livery, Scenery, Library, Utility,
-  Other) from its own manifest.
+- **Types:** the sidebar sorts every add-on by type (Aircraft, Scenery, Library, Utility, Other)
+  from its own manifest. Every sidebar section folds shut with a click on its heading.
 - **Sources:** each add-ons folder is shown with its own folders, or set to **By type** - then it's
   just a source: its folders stay out of the sidebar and its add-ons appear under Types
   (asked when you add a folder; change it in Settings → Library).
 - **Library:** one or more add-on folders with any sub-folders you like. Every folder with a
   `manifest.json` is an add-on. Cards (with thumbnails), list (sortable columns) or gallery view;
-  search, filters for on/off, type and tag, sort by name, recently added, size or type.
+  search, filters for In / Not in Community, type and tag, sort by name, recently added, size or type.
 - **In Community / Not in Community:** every view is split into these two sections (fold either one);
   rows and cards in Community are tinted green with a status pill. List view is the default and keeps
   names readable on narrow windows (less important columns step aside).
@@ -64,7 +66,7 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
   Never-enable add-ons are skipped by presets and bulk switching.
 - **Save / Restore Selection:** remember what's on and go back to it later.
 - **Presets:** new from what's on or empty, **Apply** (exactly these + Always-on), **Add On Top**,
-  **Turn Off**, **Edit** (switch add-ons in or out), save what's on into it, rename, duplicate, delete.
+  **Remove** (takes its add-ons out of Community), **Edit** (switch add-ons in or out), save what's on into it, rename, duplicate, delete.
   New add-ons in a folder that was fully on when the preset was saved join it automatically.
   **Apply Several Presets** combines presets, and combinations can be saved as lists.
 - **Dependencies:** libraries an add-on declares in its own manifest.json are used automatically.
@@ -80,12 +82,13 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 - **Community Folder view:** links made here, links from other tools, broken links (remove one or
   all), real folders (**Move to Library…** moves them into your library and links them back, so they
   stay on). Counts, active size and free space in the sidebar.
-- **Official folder (advanced):** keep bought add-ons in a folder of your own and switch them too;
-  their links go into the real `Official\OneStore` / `Official\Steam` folder.
 - **Conflict Fixer:** finds scenery add-ons that ship a `modelLib.bgl` file or `MaterialLibs` folder
   with the same name at the same place (MSFS loads only one, so the other loses objects or
   materials). Renames the chosen copies and updates each `layout.json` (skipped when a `bglindex.out`
   is present).
+- **Fast with big libraries:** manifests are read once and re-read only when they change, liveries are
+  rescanned only when their folders change (Refresh / F5 always rescans everything), and thumbnails
+  are kept ready-made in `%APPDATA%\MSFS Addon Manager\thumbs`.
 - **Launch MSFS:** Microsoft Store, Steam or your own program, with fast launch; optionally pick a
   preset first. Warns before switching add-ons while MSFS is running.
 - **Backup** of your settings (presets, tags, dependencies, captions) - by hand or automatically.
