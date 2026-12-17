@@ -290,7 +290,24 @@ class App:
         r = [p for p in self.cfg["library_roots"] if p]
         if self.cfg.get("official_enabled") and self.cfg.get("official_library"):
             r.append(self.cfg["official_library"])
+        # MSFS Livery Manager's install folders (outside Community) show up by themselves, so their
+        # packages can be linked into Community - unless they're already inside a library folder.
+        for d in self.lm_dirs:
+            if not any(core.under(d, x) for x in r):
+                r.append(d)
         return r
+
+    def is_lm_root(self, path) -> bool:
+        return any(core.norm(path) == core.norm(d) for d in self.lm_dirs) and \
+            not any(core.norm(path) == core.norm(r) for r in self.cfg["library_roots"])
+
+    def lm_blocked(self, a, what="moved or deleted") -> bool:
+        if a.lm:
+            self.alert("Managed by MSFS Livery Manager", f"“{self.caption(a)}” is a MSFS Livery Manager package. "
+                       f"It can be added to or removed from Community here, but it can't be {what} - "
+                       "do that in MSFS Livery Manager.")
+            return True
+        return False
 
     def official_dir(self):
         return self.cfg.get("official_path") if self.cfg.get("official_enabled") else None
@@ -304,7 +321,8 @@ class App:
             self.set_status("Scanning your add-ons…")
 
         def work():
-            lm = core.livery_manager_dirs()
+            lm = core.livery_manager_dirs(comm)
+            self.lm_dirs = lm
             addons, folders = core.scan_library(self.roots(), lm)
             items = core.scan_community(comm, addons, self.roots(), self.official_dir(), lm) if comm else []
             official = set()
@@ -335,6 +353,7 @@ class App:
                 self.status_text = after or f"{len(self.addons)} add-ons · {n_on} in Community"
             self.rebuild(keep_scroll=keep_scroll)
             self._start_sizes()
+            self._link_new_lm_packages()
         self.bg(work, done)
 
     def rescan_links(self):
@@ -344,6 +363,22 @@ class App:
                                              self.lm_dirs) if comm else []
         self._compute_problems()
         self._sig = self._signature()
+
+    def _link_new_lm_packages(self):
+        """New MSFS Livery Manager packages (a first livery for another aircraft) go into Community by
+        themselves, so freshly installed liveries show in the sim. Ones removed by hand stay removed."""
+        lm = sorted(a.key for a in self.addons if a.lm)
+        seen = self.cfg.get("lm_seen")
+        self.cfg["lm_seen"] = sorted(set(seen or []) | set(lm))
+        if seen is None:               # first run: just remember what's there
+            self.save()
+            return
+        new = {k for k in lm if k not in seen and not self.by_key[k].enabled}
+        self.save()
+        if new and self.cfg.get("lm_auto_link", True) and not self.busy and self.cfg.get("clean_saved") is None:
+            names = ", ".join(self.caption(self.by_key[k]) for k in sorted(new))
+            self.change(new, set(), explicit=new, record=True,
+                        after=lambda: self.toast(f"New from MSFS Livery Manager, added to Community: {names}"))
 
     def _compute_problems(self):
         present = {i.name.lower() for i in self.community} | self.official_names
@@ -557,9 +592,11 @@ class App:
                     continue
                 has_kids = any(os.path.dirname(o) == f for o in self.folders)
                 if depth == 0:
+                    lm_roots = [d for d in self.lm_dirs if self.is_lm_root(d)]
                     label = self.cfg["root_captions"].get(f) or (
                         "Official (bought)" if core.norm(f) == core.norm(self.cfg.get("official_library") or "")
-                        else os.path.basename(f.rstrip("\\/")) or f)
+                        else ("MSFS Livery Manager" + (f" · {os.path.basename(f)}" if len(lm_roots) > 1 else ""))
+                        if self.is_lm_root(f) else os.path.basename(f.rstrip("\\/")) or f)
                 else:
                     label = os.path.basename(f)
                 rows.append(("folder", label, FOLDER + f, f"{on}/{tot}" if tot else "", depth,
@@ -705,7 +742,9 @@ class App:
                 MISSING: "Missing Dependencies",
                 COMMUNITY: "Community Folder", FIXER: "Conflict Fixer", DEPS: "Dependencies"}.get(v) or (
             v[len(PRESET):] if v.startswith(PRESET) else
-            (self.cfg["root_captions"].get(v[len(FOLDER):]) or os.path.basename(v[len(FOLDER):].rstrip("\\/"))))
+            (self.cfg["root_captions"].get(v[len(FOLDER):]) or
+             ("MSFS Livery Manager" if self.is_lm_root(v[len(FOLDER):]) else
+              os.path.basename(v[len(FOLDER):].rstrip("\\/")))))
 
     def _build_toolbar(self):
         W, H = self.size()
@@ -1351,7 +1390,10 @@ class App:
                            "Create", go, placeholder="e.g. Europe airports")
 
     def sel_move(self):
-        items = self.sel_addons()
+        items = [a for a in self.sel_addons() if not a.lm]
+        if not items:
+            self.lm_blocked(self.sel_addons()[0], "moved")
+            return
 
         def go(dest):
             def work():
@@ -1407,7 +1449,9 @@ class App:
         self.rebuild(keep_scroll=True)
 
     def sel_regen(self):
-        items = self.sel_addons()
+        items = [a for a in self.sel_addons() if not a.lm]
+        if not items:
+            return
 
         def work():
             for a in items:
@@ -1422,7 +1466,10 @@ class App:
                      "each selected add-on.", "Regenerate", lambda: self.bg(work, done))
 
     def sel_delete(self):
-        items = self.sel_addons()
+        items = [a for a in self.sel_addons() if not a.lm]
+        if not items:
+            self.lm_blocked(self.sel_addons()[0], "deleted")
+            return
 
         def go():
             def work():
@@ -1523,7 +1570,7 @@ class App:
         self._sim_guard(lambda: self.confirm(
             "Clean Community?", f"All {len(keys)} add-ons this app put in Community are taken out (Always-on ones "
             "too), so MSFS starts clean - handy before a sim update or to track down a problem.\n\nReal folders "
-            "and MSFS Livery Manager liveries stay. Restore puts the same add-ons back.", "Clean", go))
+            "in Community stay. Restore puts the same add-ons back.", "Clean", go))
 
     def restore_clean(self):
         saved = {k for k in (self.cfg.get("clean_saved") or []) if k in self.by_key}
@@ -1581,6 +1628,8 @@ class App:
             pills.append(("Hidden", (160, 160, 170)))
         if a.key in self.problems:
             pills.append(("Needs library", (255, 159, 10)))
+        if a.lm:
+            pills.append(("Livery Manager", LM_PURPLE))
         for label, col in pills:
             f = k.font(10.5, kind="semibold")
             w = int(f.measure(label) / k.scale) + 18
@@ -1787,7 +1836,7 @@ class App:
         self._tag_dots(a, bb[2] + s(8), cy - s(16), nx + full, tags + (hit,))
         sub = a.creator or a.name
         marks = [t for t, on in (("Always on", self.m(a).get("persistent")), ("Never", self.m(a).get("never")),
-                                 ("Same name", a.duplicate)) if on]
+                                 ("Same name", a.duplicate), ("MSFS Livery Manager", a.lm)) if on]
         if a.key in self.problems:
             marks.append("Needs " + ", ".join(self.dep_name(d) for d, _ in self.problems[a.key]))
         self.c.create_text(nx, cy + s(9), anchor="w", text=k.truncate("  ·  ".join([sub] + marks), k.font(11),
@@ -2304,11 +2353,12 @@ class App:
             ("Choose What It Turns Off…", lambda: self.start_pick("conflicts", a.key)),
             ("Tags…", lambda: sheets.AddonTagsSheet(self, a)),
             ("Presets…", lambda: sheets.AddonPresetsSheet(self, a)),
+        ] + ([] if a.lm else [
             None,
             ("Move to Folder…", lambda: self.move_addon(a)),
             ("Regenerate layout.json", lambda: self.regen_layout(a)),
             ("Delete Add-on…", lambda: self.delete_addon(a), "danger"),
-        ], width=260, align=align)
+        ]), width=260, align=align)
 
     def set_flag(self, a, flag):
         val = not self.m(a).get(flag)
@@ -2330,6 +2380,12 @@ class App:
 
     def folder_menu(self, path, x, y=None, align="right"):
         s = self.kit.s
+        if any(core.under(path, d) for d in self.lm_dirs):
+            Menu(self, x, s(136) if y is None else y, [
+                ("Open Folder", lambda: open_in_explorer(path)),
+                ("Managed by MSFS Livery Manager", None, "header"),
+            ], width=290, align=align)
+            return
         is_root = any(core.norm(path) == core.norm(r) for r in self.roots())
         entries = [
             ("Open Folder", lambda: open_in_explorer(path)),
@@ -2347,6 +2403,8 @@ class App:
         sheets.AddonSheet(self, a)
 
     def regen_layout(self, a):
+        if self.lm_blocked(a, "changed"):
+            return
         def work():
             return core.write_layout(a.path)
 
@@ -2360,6 +2418,8 @@ class App:
                      "Regenerate", lambda: (self.set_status("Regenerating layout.json…"), self.bg(work, done)))
 
     def delete_addon(self, a):
+        if self.lm_blocked(a, "deleted"):
+            return
         def go():
             def work():
                 core.delete_addon(self.cfg, a, self.cfg.get("community_path"))
@@ -2376,6 +2436,8 @@ class App:
             f"{a.path}\n\nThis can't be undone.", "Delete", go, danger=True))
 
     def move_addon(self, a):
+        if self.lm_blocked(a, "moved"):
+            return
         def go(dest):
             if core.norm(dest) == core.norm(a.folder):
                 return
@@ -2413,6 +2475,8 @@ class App:
             note="The folder moves into your library and a link takes its place, so it stays on."))
 
     def move_to_community(self, a):
+        if self.lm_blocked(a, "moved"):
+            return
         def go():
             def work():
                 return core.move_to_community(self.cfg, a, self.cfg.get("community_path"))

@@ -158,6 +158,8 @@ class FolderPickSheet(Sheet):
         for f in app.folders:
             if exclude_inside and core.under(f, exclude_inside):
                 continue
+            if any(core.under(f, d) for d in app.lm_dirs):
+                continue
             root = next((r for r in roots if core.under(f, r)), None)
             if not root:
                 continue
@@ -324,6 +326,9 @@ class AddonSheet(Sheet):
         self.section(368, y, "Link name in Community")
         self.e_caption = self.entry(28, y + 18, 320, 34, text=m.get("caption", ""), placeholder=a.display)
         self.e_link = self.entry(368, y + 18, W - 368 - 28, 34, text=m.get("link_name", ""), placeholder=a.name)
+        if a.lm:
+            self.e_link.set("")
+            self.e_link.entry.configure(state="disabled")
         y += 64
         self.section(28, y, "Description")
         self.section(368, y, "Web page")
@@ -491,6 +496,8 @@ class AddonSheet(Sheet):
         self.app.start_pick(kind, self.a.key)
 
     def move(self):
+        if self.app.lm_blocked(self.a, "moved"):
+            return
         self.close()
         self.app.move_addon(self.a)
 
@@ -812,7 +819,7 @@ class SettingsSheet(Sheet):
                                         "preset_auto_new", "launch_target", "launch_exe", "fast_launch",
                                         "ask_preset_on_launch", "close_after_launch", "official_enabled",
                                         "official_path", "official_library", "backup_dir", "backup_days",
-                                        "auto_refresh")}
+                                        "auto_refresh", "lm_auto_link")}
         self.v["library_roots"] = list(c["library_roots"])
         self.v["sim_version"] = self.v["sim_version"] or "MS_STORE"
         self.tab = "General"
@@ -948,7 +955,7 @@ class SettingsSheet(Sheet):
         roots = self.v["library_roots"]
         top = y + 52
         h = max(1, len(roots)) * 50 + 8
-        h = min(h, self.H - top - 262)
+        h = min(h, self.H - top - 316)
         self.c.create_image(self.X(28), self.Y(top), anchor="nw", tags=self.T(), image=self.kit.photo(
             ("grp", W - 56, h), lambda: rounded(self.kit.s(W - 56), self.kit.s(h), self.kit.s(12), (255, 255, 255, 14),
                                                 (255, 255, 255, 22), sheen=False)))
@@ -971,9 +978,12 @@ class SettingsSheet(Sheet):
         self.switch(44, y + 27, W - 88, "copy_from_community", "Copy, then delete (instead of move)",
                     "Slower, but safer when Community and the library are on different drives")
         y += 90
-        self.group(28, y, W - 56, 58)
+        self.group(28, y, W - 56, 108)
         self.switch(44, y + 9, W - 88, "auto_refresh", "Refresh automatically",
                     "Rescan when add-ons are added, removed or renamed in Explorer")
+        self.c.create_line(self.X(44), self.Y(y + 54), self.X(W - 44), self.Y(y + 54), fill="#45454A", tags=self.T())
+        self.switch(44, y + 63, W - 88, "lm_auto_link", "Add new MSFS Livery Manager packages to Community",
+                    "When Livery Manager starts a package for another aircraft (outside Community)")
 
     def _launch(self, y):
         W = self.W

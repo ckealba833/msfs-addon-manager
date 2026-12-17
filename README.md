@@ -49,8 +49,10 @@ change and published on this repository's **Releases** page as "Latest build". T
   dependencies. Open folder or manifest, move to another folder (stays on), move into Community,
   regenerate `layout.json`, delete.
 - **Folders:** colour, sidebar name for library folders, new folder, delete empty folder.
-- **MSFS Livery Manager:** its `livery-manager-…` folders (and its install folders) are recognised,
-  labelled and left alone.
+- **MSFS Livery Manager:** when it installs liveries to its own folder outside Community, that
+  folder appears in the sidebar by itself and its packages can be added to Community like any add-on
+  (new packages are added automatically - Settings → Library). They're never moved, deleted or
+  renamed here. Livery Manager folders that sit directly in Community are left alone.
 - **Community Folder view:** links made here, links from other tools, broken links (remove one or
   all), real folders (**Move to Library…** moves them into your library and links them back, so they
   stay on). Counts, active size and free space in the sidebar.

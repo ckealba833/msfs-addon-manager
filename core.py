@@ -24,7 +24,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 APP_NAME = "MSFS Addon Manager"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 APP_AUTHOR = "Ridgeback"
 
 IS_WINDOWS = os.name == "nt"
@@ -81,6 +81,8 @@ DEFAULT_CONFIG = {
     "layout_v2": False,           # list view became the default (moves older settings over once)
     "clean_saved": None,          # Clean Community: the add-ons to put back on Restore (None = not cleaned)
     "auto_refresh": True,         # rescan when folders change in Explorer
+    "lm_auto_link": True,         # new MSFS Livery Manager packages go into Community by themselves
+    "lm_seen": None,              # Livery Manager packages already seen (None = first run)
     "last_view": "all",
     "collapsed": [],              # library folders folded up in the sidebar
     "sizes": {},                  # path -> [mtime, bytes] cache
@@ -282,8 +284,9 @@ LM_PREFIX = "livery-manager-"
 LM_APPS = ("MSFS Livery Manager", "PMDG Livery Manager")
 
 
-def livery_manager_dirs() -> list[str]:
-    """Install folders MSFS Livery Manager uses (from its own settings), besides Community."""
+def livery_manager_dirs(community: str | None = None) -> list[str]:
+    """Install folders MSFS Livery Manager uses outside Community (from its own settings). Liveries
+    installed there reach the sim through links - which this app makes."""
     base = os.environ.get("APPDATA") or os.path.expanduser("~/.config")
     out: list[str] = []
     for app in LM_APPS:
@@ -297,7 +300,9 @@ def livery_manager_dirs() -> list[str]:
         paths = [data.get("install_path")] + list((data.get("install_paths") or {}).values()) + \
             list(data.get("past_install_paths") or [])
         for p in paths:
-            if p and isinstance(p, str) and os.path.isdir(p) and p not in out:
+            if p and isinstance(p, str) and os.path.isdir(p) and os.path.normpath(p) not in out:
+                if community and (under(p, community) or under(community, p)):
+                    continue
                 out.append(os.path.normpath(p))
     return out
 
@@ -340,6 +345,7 @@ class Addon:
     enabled: bool = False
     link_name: str = ""
     duplicate: bool = False
+    lm: bool = False         # a package of MSFS Livery Manager: can be linked, never moved/deleted here
 
     @property
     def display(self) -> str:
@@ -404,7 +410,8 @@ def _key(name: str) -> str:
 
 def scan_library(roots: list[str], lm_dirs: list[str] | None = None) -> tuple[list[Addon], list[str]]:
     """Every add-on in the library roots, and every category folder (for the sidebar).
-    MSFS Livery Manager's folders are skipped - they belong to that app."""
+    Packages of MSFS Livery Manager are flagged (Addon.lm): they can be linked into Community like
+    any add-on, but this app never moves, deletes or renames them."""
     addons: list[Addon] = []
     folders: list[str] = []
     for root in roots:
@@ -421,8 +428,6 @@ def scan_library(roots: list[str], lm_dirs: list[str] | None = None) -> tuple[li
             for e in entries:
                 if not e.is_dir() or e.name.startswith((".", "_")) and e.name != "_":
                     continue
-                if is_livery_manager(e.name, e.path, lm_dirs):
-                    continue
                 if os.path.isfile(os.path.join(e.path, "manifest.json")):
                     m = read_manifest(e.path)
                     deps = [d.get("name", "") for d in m.get("dependencies", []) if isinstance(d, dict)]
@@ -435,7 +440,7 @@ def scan_library(roots: list[str], lm_dirs: list[str] | None = None) -> tuple[li
                         folder=os.path.normpath(cur), title=str(m.get("title") or "").strip(),
                         creator=str(m.get("creator") or "").strip(), version=str(m.get("package_version") or ""),
                         ctype=type_label(str(m.get("content_type") or "")), package_deps=[d for d in deps if d],
-                        mtime=mt))
+                        mtime=mt, lm=is_livery_manager(e.name, e.path, lm_dirs)))
                 else:
                     folders.append(os.path.normpath(e.path))
                     stack.append(e.path)
@@ -484,7 +489,9 @@ def scan_community(community: str, addons: list[Addon], roots: list[str],
     for e in entries:
         if e.name.startswith("."):
             continue
-        if is_livery_manager(e.name, link_target(e.path) if is_link(e.path) else e.path, lm_dirs):
+        target = link_target(e.path) if is_link(e.path) else None
+        linked = by_path.get(norm(target)) if target and os.path.isdir(target) else None
+        if not linked and is_livery_manager(e.name, target or e.path, lm_dirs):
             m = read_manifest(e.path) if os.path.isdir(e.path) else {}
             out.append(CommunityItem(e.name, e.path, "livery_manager", link_target(e.path) if is_link(e.path) else None,
                                      title=str(m.get("title") or ""), ctype="Livery"))
@@ -779,7 +786,17 @@ def _rmtree(path: str) -> None:
         shutil.rmtree(lp(path), onerror=onerr)
 
 
+class LiveryManagerPackage(OSError):
+    pass
+
+
+def _not_lm(a: Addon, what: str) -> None:
+    if a.lm:
+        raise LiveryManagerPackage(f"“{a.display}” belongs to MSFS Livery Manager - {what} it there")
+
+
 def delete_addon(cfg: dict, a: Addon, community: str) -> None:
+    _not_lm(a, "delete")
     if a.enabled:
         remove_link(os.path.join(dest_dir(cfg, a, community), a.link_name or link_name_for(cfg, a)))
     _rmtree(a.path)
@@ -789,6 +806,7 @@ def delete_addon(cfg: dict, a: Addon, community: str) -> None:
 
 def move_addon(cfg: dict, a: Addon, dest_folder: str, community: str) -> str:
     """Move an add-on to another library folder, keeping it on if it was on."""
+    _not_lm(a, "move")
     new = os.path.join(dest_folder, a.name)
     if os.path.exists(new):
         raise FileExistsError(f"“{a.name}” already exists in that folder")
@@ -825,6 +843,7 @@ def move_into_library(item: CommunityItem, dest_folder: str, cfg: dict) -> str:
 
 def move_to_community(cfg: dict, a: Addon, community: str) -> str:
     """Take an add-on out of the library and put the real folder in Community."""
+    _not_lm(a, "manage")
     dest = os.path.join(dest_dir(cfg, a, community), link_name_for(cfg, a))
     if a.enabled:
         remove_link(os.path.join(dest_dir(cfg, a, community), a.link_name or link_name_for(cfg, a)))
@@ -837,6 +856,8 @@ def move_to_community(cfg: dict, a: Addon, community: str) -> str:
 def rename_link(cfg: dict, a: Addon, new_name: str, community: str) -> None:
     """Change the name used for the add-on's link in Community (relinks it if it's on)."""
     new_name = new_name.strip()
+    if a.lm and new_name != a.name:
+        raise LiveryManagerPackage("MSFS Livery Manager packages keep their own name in Community")
     if a.enabled and new_name and new_name != a.link_name:
         dest = dest_dir(cfg, a, community)
         target = os.path.join(dest, new_name)
