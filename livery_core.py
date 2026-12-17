@@ -309,7 +309,45 @@ def aircraft_package_name(aircraft: str) -> str:
 
 
 def package_title(aircraft: str) -> str:
-    return f"{aircraft} Liveries ({APP_NAME})"
+    return f"{aircraft} Liveries"
+
+
+OLD_TITLE_SUFFIXES = tuple(f" ({n})" for n in (APP_NAME, *OLD_APP_NAMES))
+
+
+def tidy_package_titles(folders, dry_run: bool = False) -> int:
+    """Packages made before the merge are titled "… Liveries (MSFS Livery Manager)": drop that ending from
+    their manifest.json. Only touches this app's own packages (livery-manager-…, made by it). Returns how
+    many were renamed."""
+    n = 0
+    for folder in folders:
+        try:
+            entries = [e for e in os.scandir(lp(folder)) if e.name.lower().startswith(PACKAGE_PREFIX)]
+        except OSError:
+            continue
+        for e in entries:
+            mpath = os.path.join(e.path, "manifest.json")
+            try:
+                with open(mpath, encoding="utf-8-sig") as f:
+                    m = json.load(f)
+                title = str(m.get("title") or "")
+                if not title.endswith(OLD_TITLE_SUFFIXES) or not _is_managed(e.path, e.name):
+                    continue          # only this app's own packages (same rule as everywhere else)
+                for suf in OLD_TITLE_SUFFIXES:
+                    if title.endswith(suf):
+                        title = title[:-len(suf)]
+                if dry_run:
+                    n += 1
+                    continue
+                m["title"] = title
+                tmp = mpath + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(m, f, indent=2)
+                os.replace(tmp, mpath)
+                n += 1
+            except (OSError, ValueError):
+                continue
+    return n
 
 
 OWN_PACKAGES = LEGACY_PACKAGES | {aircraft_package_name(a) for a in AIRCRAFT}
@@ -1137,6 +1175,7 @@ class InstallOptions:
     install_root: str = ""                        # defaults to community
     install_roots: dict = field(default_factory=dict)   # developer -> folder (overrides install_root)
     installed_aircraft: set | None = None         # None = don't check; else only these may get liveries
+    existing: list = field(default_factory=list)  # InstalledLivery list: used to warn about re-installs
 
 
 @dataclass
@@ -1249,12 +1288,19 @@ def _install_ini(src: Source, rel: str, aircraft: str, sim_version: str, atc_id:
     return f"{name} → {aircraft}"
 
 
+def _same_name(a: str, b: str) -> bool:
+    return re.sub(r"\s+", " ", a or "").strip().lower() == re.sub(r"\s+", " ", b or "").strip().lower()
+
+
 def install_paths(paths: list[str], opts: InstallOptions, progress: ProgressFn | None = None,
-                  ask_aircraft: Callable[[str], str | None] | None = None) -> InstallReport:
+                  ask_aircraft: Callable[[str], str | None] | None = None,
+                  ask_duplicates: Callable[[list[str]], str] | None = None) -> InstallReport:
     """
     Install every livery found in the given zips / folders / .ini files.
     ask_aircraft(livery_name) is called (from the worker thread) when a livery
     can't be identified and no fallback is set; return None to skip it.
+    ask_duplicates(labels) is called once, before copying, when liveries are already installed
+    (opts.existing): return "replace" or "skip".
     Every livery goes into its aircraft's own Community folder, e.g. livery-manager-pmdg-738.
     """
     report = InstallReport()
@@ -1358,6 +1404,23 @@ def install_paths(paths: list[str], opts: InstallOptions, progress: ProgressFn |
         work = [f for f in work if f not in helpers]
         placed: dict[str, tuple[str, str, str]] = {}   # folder name -> (pkg_dir, liveries dir, aircraft) of a user
 
+        # 1c. Already installed? Ask once for the whole batch: replace them, or skip them.
+        dupes: dict[int, list] = {}
+        for found in work:
+            ac = found.meta.aircraft or opts.fallback_aircraft
+            if ac:
+                same = [l for l in opts.existing if l.aircraft == ac and _same_name(l.name, found.meta.name)]
+                if same:
+                    dupes[id(found)] = same
+        replace_dupes = True
+        if dupes and ask_duplicates:
+            labels = [f"{f.meta.name}  [{f.meta.aircraft or opts.fallback_aircraft}]" for f in work if id(f) in dupes]
+            replace_dupes = ask_duplicates(labels) == "replace"
+            if not replace_dupes:
+                for f in [f for f in work if id(f) in dupes]:
+                    report.skipped.append(f"{f.meta.name} - already installed (skipped)")
+                work = [f for f in work if id(f) not in dupes]
+
         total = max(1, len(work) + len(helpers))
         # 2. Install the liveries.
         for idx, found in enumerate(work):
@@ -1409,6 +1472,14 @@ def install_paths(paths: list[str], opts: InstallOptions, progress: ProgressFn |
                 if note:
                     report.skipped.append(f"{meta.name}: {note}")
                 touched_packages.add(pkg_dir)
+                # Replacing: other copies of the same livery in this app's packages (hidden, or in an
+                # install folder used before) go too, so it isn't in the sim twice.
+                for old_l in dupes.get(id(found), []) if replace_dupes else []:
+                    if os.path.normcase(os.path.abspath(old_l.path)) != os.path.normcase(os.path.abspath(dest)) \
+                            and os.path.isdir(lp(old_l.path)) and _is_managed(old_l.package_dir, old_l.package):
+                        _rmtree(old_l.path)
+                        write_layout(old_l.package_dir)
+                        existed = True
                 for r in found.refs:
                     placed.setdefault(r, (pkg_dir, liv_dir, aircraft))
                 label = f"{meta.name}  [{aircraft}{' · ' + meta.variant if meta.variant else ''}]"

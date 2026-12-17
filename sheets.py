@@ -76,7 +76,7 @@ class ListArea:
             pos = self.off / max(1, self.count * self.row_h + 8 - self.h) * (self.h - bar_h)
             sh.c.create_line(sh.X(self.x + self.w - 6), sh.Y(self.y + 4 + pos), sh.X(self.x + self.w - 6),
                              sh.Y(self.y + pos + bar_h - 4), fill="#6A6A72", width=sh.kit.s(3), capstyle="round",
-                             tags=(sh.tag, self.tag))
+                             tags=(*(sh.T() if hasattr(sh, "T") else (sh.tag,)), self.tag))
 
     def wheel(self, delta):
         step = self.row_h * (delta / 120 if abs(delta) >= 120 else delta / 40)
@@ -1195,7 +1195,7 @@ class SettingsSheet(Sheet):
     TABS = ["General", "Library", "Liveries", "Aircraft Folders", "Launch", "Backup", "Updates"]
 
     def __init__(self, app):
-        H = min(640, int(app.size()[1] / app.kit.scale) - 40)
+        H = min(760, int(app.size()[1] / app.kit.scale) - 40)   # taller screens: more room for lists
         super().__init__(app, self.W, H)
         self.H = H
         c = app.cfg
@@ -1363,39 +1363,56 @@ class SettingsSheet(Sheet):
         WelcomeSheet(self.app)
 
     def _library(self, y):
+        """Folders list scrolls when there are many; the rest is laid out from the bottom up, so it never
+        reaches Cancel / Save."""
         W = self.W
         self.sec(28, y, "Your add-ons folders")
         self.txt(28, y + 18, "Every add-on in these folders (and their sub-folders) is listed. Each add-on is a "
                              "folder with a manifest.json.", 11.5, TEXT2, width=W - 56)
         roots = self.v["library_roots"]
-        top = y + 52
-        h = max(1, len(roots)) * 50 + 8
-        h = min(h, self.H - top - 262)
-        self.c.create_image(self.X(28), self.Y(top), anchor="nw", tags=self.T(), image=self.kit.photo(
-            ("grp", W - 56, h), lambda: rounded(self.kit.s(W - 56), self.kit.s(h), self.kit.s(12), (255, 255, 255, 14),
-                                                (255, 255, 255, 22), sheen=False)))
+        top = y + 56
+        bottom = self.H - 58 - 16                       # top of the footer buttons, less a gap
+        below = 48 + 18 + 58 + 14 + 58                  # Add Folder row + section + two switch boxes
+        room = bottom - below - top - 12
+        R = 50
+        rows_fit = max(1, int((room - 8) // R))            # whole rows only - no half-empty row at the end
+        h = min(max(1, len(roots)), rows_fit) * R + 8
         if not roots:
-            self.txt(44, top + 16, "No folders yet.", 12.5, TEXT3)
-        for i, r in enumerate(roots):
-            ry = top + 4 + i * 50
-            if ry + 50 > top + h:
-                break
-            cap = self.app.cfg["root_captions"].get(r)
-            self.txt(44, ry + 8, cap or os.path.basename(r.rstrip("\\/")) or r, 13, kind="semibold")
-            self.txt(44, ry + 27, self.kit.truncate(r.replace("\\", "/"), self.kit.font(11), self.kit.s(W - 440)), 11,
+            self.group(28, top, W - 56, h)
+            self.txt(44, top + 18, "No folders yet - add the folder (or folders) that hold your add-ons.", 12.5,
                      TEXT3)
-            self.btn(W - 28 - 16 - 90, ry + 10, 90, "Remove", lambda rr=r: self._remove_root(rr), "danger", h=30)
+        else:
+            def row(i, x, ry, tags):
+                r = roots[i]
+                if i:
+                    self.c.create_line(self.X(44), self.Y(ry - 2), self.X(W - 44), self.Y(ry - 2), fill="#45454A",
+                                       tags=self.T() + tags)
+                cap = self.app.cfg["root_captions"].get(r) or os.path.basename(r.rstrip("\\/")) or r
+                f1, f2 = self.kit.font(13, kind="semibold"), self.kit.font(11)
+                for t, yy, f, col in ((cap, 8, f1, TEXT), (r.replace("\\", "/"), 27, f2, TEXT3)):
+                    self.c.create_text(self.X(44), self.Y(ry + yy), anchor="nw", fill=col, font=f,
+                                       text=self.kit.truncate(t, f, self.kit.s(W - 88 - 110)), tags=self.T() + tags)
+                Button(self.kit, self.X(W - 28 - 16 - 90 - (8 if len(roots) * R + 8 > h else 0)), self.Y(ry + 10),
+                       90, 30, "Remove", "danger", radius=9, font=self.kit.font(12.5, kind="semibold"),
+                       command=lambda rr=r: self._remove_root(rr), tags=self.T() + tags)
+            self.area = ListArea(self, 28, top, W - 56, h, R, len(roots), row)
         y = top + h + 12
         self.btn(28, y, 160, "Add Folder…", self._add_root)
-        y += 56
+        if len(roots) * R + 8 > h:
+            self.txt(200, y + 9, f"{len(roots)} folders · scroll the list to see them all", 11.5, TEXT3)
+        y = bottom - (18 + 58 + 14 + 58)
         self.sec(28, y, "Taking folders out of Community")
         self.group(28, y + 18, W - 56, 58)
         self.switch(44, y + 27, W - 88, "copy_from_community", "Copy, then delete (instead of move)",
                     "Slower, but safer when Community and the library are on different drives")
-        y += 90
+        y += 18 + 58 + 14
         self.group(28, y, W - 56, 58)
         self.switch(44, y + 9, W - 88, "auto_refresh", "Refresh automatically",
                     "Rescan when add-ons are added, removed or renamed in Explorer")
+
+    def on_wheel(self, d):
+        if getattr(self, "area", None) is not None and self.tab == "Library":
+            self.area.wheel(d)
 
     def _liveries(self, y):
         W = self.W
@@ -1941,7 +1958,8 @@ class InstallSheet(Sheet):
             installed_aircraft=self.app.install_allowed(),
             folder_overrides=self.app.cfg.get("folder_overrides", {}),
             install_root=community,
-            install_roots={d: lcore.install_root_for(self.app.cfg, d) for d in lcore.DEVELOPERS})
+            install_roots={d: lcore.install_root_for(self.app.cfg, d) for d in lcore.DEVELOPERS},
+            existing=list(self.app.liveries))
         self._set_busy(True)
         self.t0 = time.time()
         threading.Thread(target=self._worker, args=(list(self.items), opts), daemon=True).start()
@@ -1959,10 +1977,30 @@ class InstallSheet(Sheet):
         done.wait()
         return result["value"]
 
+    def _ask_dupes(self, labels):
+        """From the install thread: some liveries are installed already - replace them or skip them?"""
+        result, done = {"value": "skip"}, threading.Event()
+
+        def show():
+            n = len(labels)
+            shown = "\n".join("•  " + x for x in labels[:6]) + (f"\n…and {n - 6} more" if n > 6 else "")
+            self.app.confirm(f"{'This livery is' if n == 1 else f'{n} liveries are'} already installed", shown +
+                             "\n\nReplace replaces the installed copy (also a hidden one, or one in another "
+                             "install folder). Skip leaves them as they are; everything else still installs.",
+                             "Replace", lambda: result.__setitem__("value", "replace"), cancel_text="Skip")
+            sh = self.app.sheets[-1] if self.app.sheets else None
+            if sh is not None:      # however it closes, the install goes on (closing = Skip)
+                sh.on_close = lambda: self.app.root.after(50, done.set)
+            else:
+                done.set()
+        self.app.ui(show)
+        done.wait()
+        return result["value"]
+
     def _worker(self, items, opts):
         try:
             report = lcore.install_paths(items, opts, lambda p, m: self.app.ui(lambda: self.set_status(m, p)),
-                                        self._ask)
+                                        self._ask, self._ask_dupes)
         except Exception as e:  # noqa: BLE001
             report = lcore.InstallReport(errors=[f"Unexpected error: {e}"])
         self.app.ui(lambda: self._finish(report))

@@ -413,9 +413,9 @@ class App(LiveryMixin):
 
     def lm_blocked(self, a, what="moved or deleted") -> bool:
         if a.lm:
-            self.alert("Managed by MSFS Livery Manager", f"“{self.caption(a)}” is a MSFS Livery Manager package. "
-                       f"It can be added to or removed from Community here, but it can't be {what} - "
-                       "do that in MSFS Livery Manager.")
+            self.alert("Livery package", f"“{self.caption(a)}” holds liveries installed by this app. It can be "
+                       f"added to or removed from Community here, but it can't be {what} - manage its liveries "
+                       "in the Liveries section instead.")
             return True
         return False
 
@@ -430,6 +430,7 @@ class App(LiveryMixin):
         def work():
             lm = core.livery_install_dirs(self.cfg)
             self.lm_dirs = lm
+            lcore.tidy_package_titles([p for p in (comm, *lm, *lcore.extra_install_roots(self.cfg)) if p])  # old titles
             addons, folders = core.scan_library(self.roots(), lm)
             items = core.scan_community(comm, addons, self.roots(), lm) if comm else []
             official = set()
@@ -757,7 +758,7 @@ class App(LiveryMixin):
                 if depth == 0:
                     lm_roots = [d for d in self.lm_dirs if self.is_lm_root(d)]
                     label = self.cfg["root_captions"].get(f) or (
-                        ("MSFS Livery Manager" + (f" · {os.path.basename(f)}" if len(lm_roots) > 1 else ""))
+                        ("Livery Packages" + (f" · {os.path.basename(f)}" if len(lm_roots) > 1 else ""))
                         if self.is_lm_root(f) else os.path.basename(f.rstrip("\\/")) or f)
                 else:
                     label = os.path.basename(f)
@@ -914,22 +915,26 @@ class App(LiveryMixin):
 
     @staticmethod
     def _count(right):
-        """Sidebar count: (in Community, total) shows the total; the in-Community part is drawn green beside it."""
-        return str(right[1]) if isinstance(right, tuple) else right
+        """Sidebar count: (in Community, total) shows the total; the in-Community part is drawn green beside it.
+        When all of them are in Community, only the green number shows."""
+        if isinstance(right, tuple):
+            return "" if right[0] and right[0] == right[1] else str(right[1])
+        return right
 
     def _on_count_w(self, right):
         """Real pixels the green in-Community count takes (with its dot and gap), so labels stop before it."""
         if not (isinstance(right, tuple) and right[0]):
             return 0
         s = self.kit.s
-        return self.kit.font(12, kind="semibold").measure(str(right[0])) + s(5) + s(6) + s(12)
+        w = self.kit.font(12, kind="semibold").measure(str(right[0])) + s(5) + s(6)
+        return w + (s(12) if right[0] != right[1] else s(10))
 
     def _on_count(self, right, x_right, y, selected, tags):
         if not (isinstance(right, tuple) and right[0]):
             return
         s, k = self.kit.s, self.kit
         f = k.font(12)
-        x = x_right - s(12) - f.measure(str(right[1])) - s(10)
+        x = x_right - s(12) - (0 if right[0] == right[1] else f.measure(str(right[1])) + s(10))
         col = "#FFFFFF" if selected else "#7CE495"
         self.c.create_text(x, y + s(15), anchor="e", text=str(right[0]), fill=col, font=k.font(12, kind="semibold"),
                            tags=tags)
@@ -987,11 +992,11 @@ class App(LiveryMixin):
         if self.is_livery_view():
             return self.liv_title()
         return {ALL: "All Add-ons", ON: IN_C, OFF: OUT_C, ALWAYS: "Always On", DUPES: "Same Name",
-                MISSING: "Missing Dependencies", LMV: "MSFS Livery Manager",
+                MISSING: "Missing Dependencies", LMV: "Livery Packages",
                 COMMUNITY: "Community Folder", FIXER: "Conflict Fixer", DEPS: "Dependencies"}.get(v) or (
             v[len(PRESET):] if v.startswith(PRESET) else ("Livery Packs" if v == TYPE + "Livery" else v[len(TYPE):]) if v.startswith(TYPE) else
             (self.cfg["root_captions"].get(v[len(FOLDER):]) or
-             ("MSFS Livery Manager" if self.is_lm_root(v[len(FOLDER):]) else
+             ("Livery Packages" if self.is_lm_root(v[len(FOLDER):]) else
               os.path.basename(v[len(FOLDER):].rstrip("\\/")))))
 
     def _build_toolbar(self):
@@ -1199,10 +1204,10 @@ class App(LiveryMixin):
         s = self.kit.s
         counts = {"All": len(self.community)}
         names = {"Linked": "managed", "Real Folders": "folder", "Broken": "broken", "Other Tools": "external",
-                 "Livery Manager": "livery_manager"}
+                 "Liveries": "livery_manager"}
         for lbl, kind in names.items():
             counts[lbl] = sum(1 for i in self.community if i.kind == kind)
-        values = [lbl for lbl in ["All", "Linked", "Real Folders", "Livery Manager", "Other Tools", "Broken"]
+        values = [lbl for lbl in ["All", "Linked", "Real Folders", "Liveries", "Other Tools", "Broken"]
                   if lbl == "All" or counts[lbl]]
         cur = self.comm_filter if self.comm_filter in values else "All"
         W, _ = self.size()
@@ -1294,7 +1299,7 @@ class App(LiveryMixin):
         v = self.view
         if v == COMMUNITY:
             kind_of = {"Linked": "managed", "Real Folders": "folder", "Broken": "broken", "Other Tools": "external",
-                       "Livery Manager": "livery_manager"}
+                       "Liveries": "livery_manager"}
             q = self.search.get().strip().lower() if hasattr(self, "search") else ""
             self.items = [i for i in self.community
                           if (self.comm_filter == "All" or i.kind == kind_of.get(self.comm_filter))
@@ -1879,7 +1884,7 @@ class App(LiveryMixin):
     def folder_label(self, a) -> str:
         """Where an add-on lives, as shown on rows and cards: its folder path inside the library."""
         if a.lm and any(core.under(a.path, d) for d in self.lm_dirs):
-            return "MSFS Livery Manager"
+            return "Livery Packages"
         rel = os.path.relpath(a.folder, a.root)
         return "" if rel == "." else rel.replace("\\", " › ").replace("/", " › ")
 
@@ -1939,7 +1944,7 @@ class App(LiveryMixin):
         if a.key in self.problems:
             pills.append(("Needs library", (255, 159, 10)))
         if a.lm:
-            pills.append(("Livery Manager", LM_PURPLE))
+            pills.append(("Liveries", LM_PURPLE))
         for label, col in pills:
             f = k.font(10.5, kind="semibold")
             w = int(f.measure(label) / k.scale) + 18
@@ -2118,7 +2123,7 @@ class App(LiveryMixin):
         self._tag_dots(a, bb[2] + s(8), cy - s(16), nx + full, tags + (hit,))
         sub = a.creator or a.name
         marks = [t for t, on in (("Always on", self.m(a).get("persistent")), ("Never", self.m(a).get("never")),
-                                 ("Same name", a.duplicate), ("MSFS Livery Manager", a.lm)) if on]
+                                 ("Same name", a.duplicate), ("Livery package", a.lm)) if on]
         if a.key in self.problems:
             marks.append("Needs " + ", ".join(self.dep_name(d) for d, _ in self.problems[a.key]))
         self.c.create_text(nx, cy + s(9), anchor="w", text=k.truncate("  ·  ".join([sub] + marks), k.font(11),
@@ -2150,7 +2155,7 @@ class App(LiveryMixin):
         cy = y + s(ROW_H) / 2
         label, col = {"managed": ("Linked by Addon Manager", GREEN), "external": ("Link from another tool", BLUE_TEXT),
                       "broken": ("Broken link", RED), "folder": ("Real folder in Community", ORANGE),
-                      "livery_manager": ("Managed by MSFS Livery Manager", LM_PURPLE)}[item.kind]
+                      "livery_manager": ("Livery package", LM_PURPLE)}[item.kind]
         liv_pkg = item.kind == "managed" and item.addon_key in self.by_key and self.by_key[item.addon_key].lm
         if liv_pkg:
             label, col = "Liveries · linked automatically", LM_PURPLE
@@ -2164,7 +2169,7 @@ class App(LiveryMixin):
         if item.target and item.kind not in ("managed", "livery_manager"):
             sub = ("→ " + item.target) if item.kind != "broken" else f"→ {item.target} (missing)"
         if item.kind == "livery_manager":
-            sub = item.name + "  ·  left to MSFS Livery Manager"
+            sub = item.name + "  ·  managed in Liveries"
         self.c.create_text(self.gx + s(38), cy + s(9), anchor="w", text=k.truncate(sub, k.font(11), self.gw * 0.55),
                            fill=TEXT3, font=k.font(11), tags=tags)
         self.c.create_text(self.gx + self.gw * 0.6, cy, anchor="w", text=label, fill=rgb_hex(col), font=k.font(12),
@@ -2618,14 +2623,22 @@ class App(LiveryMixin):
     def view_menu(self, x):
         """The ⋯ button next to the filters: bulk actions for what's shown (and the folder's own actions)."""
         s = self.kit.s
-        n = len(self.view_addons())
-        items = [("Add All Shown to Community", lambda: self.bulk(True)) if n else ("Add All Shown to Community", None),
-                 ("Remove All Shown From Community…", lambda: self.bulk(False)) if n
-                 else ("Remove All Shown From Community…", None)]
+        shown = self.view_addons()
+        n_out = sum(1 for a in shown if not a.enabled)
+        n_in = sum(1 for a in shown if a.enabled and not self.m(a).get("persistent"))   # Always-on stays
+        items = []          # only what applies: nothing to add when everything shown is in already, and so on
+        if n_out:
+            items.append((f"Add {'All ' if n_out == len(shown) and n_out > 1 else ''}{n_out} to Community",
+                          lambda: self.bulk(True)))
+        if n_in:
+            items.append((f"Remove {'All ' if n_out == 0 and n_in > 1 else ''}{n_in} From Community…",
+                          lambda: self.bulk(False)))
+        if not items:
+            items.append(("Nothing here to add or remove", None))
         if self.view.startswith(FOLDER):
             path = self.view[len(FOLDER):]
             items += [None, ("Folder", None, "header"), ("Folder Options…", lambda: self.folder_menu(path, x))]
-        Menu(self, x, s(136), items, width=290, align="right")
+        Menu(self, x, s(136), items, width=320, align="right")
 
     def main_menu(self, x):
         s = self.kit.s
@@ -2704,7 +2717,7 @@ class App(LiveryMixin):
         if any(core.under(path, d) for d in self.lm_dirs):
             Menu(self, x, s(136) if y is None else y, [
                 ("Open Folder", lambda: open_in_explorer(path)),
-                ("Managed by MSFS Livery Manager", None, "header"),
+                ("Livery package - managed in Liveries", None, "header"),
             ], width=290, align=align)
             return
         is_root = any(core.norm(path) == core.norm(r) for r in self.roots())

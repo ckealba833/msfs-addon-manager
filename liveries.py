@@ -508,9 +508,21 @@ class LiveryMixin:
                 return f"Couldn't delete {liv.name}: {e}"
         self.bg(work, lambda msg: self.refresh(full=True, after=str(msg), quiet=True))
 
+    def _package_folders(self):
+        """Every folder that can hold this app's livery packages: Community and all install folders."""
+        comm = self.cfg.get("community_path")
+        return list(dict.fromkeys(p for p in [comm, *self.lm_dirs, *lcore.extra_install_roots(self.cfg)] if p))
+
     def offer_organise(self, auto=False):
         todo = [l for l in self.liveries if lcore.needs_organising(l, self.cfg)]
         if not todo:
+            names = lcore.tidy_package_titles(self._package_folders())   # clean names, nothing to move
+            if names:
+                self.alert("Liveries organised", f"Cleaned up the names of {names} livery "
+                           f"package{'s' if names != 1 else ''} (they no longer end in “(MSFS Livery Manager)”). "
+                           "Everything was already in the right folders.")
+                self.refresh(full=True, quiet=True)
+                return
             if not auto:
                 self.alert("Nothing to organise", "All your liveries are already in their aircraft folders "
                                                   "(livery-manager-pmdg-738, livery-manager-fenix-320 and so on), in "
@@ -558,16 +570,22 @@ class LiveryMixin:
     def _organise_liveries(self, todo):
         self.set_status("Organising liveries…")
 
+        folders = self._package_folders()
+
         def work():
             try:
-                return lcore.organise_liveries(todo, self.cfg.get("community_path"), self.cfg.get("folder_overrides", {}),
-                                               lambda p, m: self.ui(lambda: self.set_status(m)), cfg=self.cfg)
+                rep = lcore.organise_liveries(todo, self.cfg.get("community_path"), self.cfg.get("folder_overrides", {}),
+                                              lambda p, m: self.ui(lambda: self.set_status(m)), cfg=self.cfg)
             except Exception as e:  # noqa: BLE001
-                return lcore.InstallReport(errors=[f"Unexpected error: {e}"])
+                rep = lcore.InstallReport(errors=[f"Unexpected error: {e}"])
+            return rep, lcore.tidy_package_titles(folders)    # and every package gets its clean name
 
-        def done(report):
+        def done(res):
+            report, names = res
             ok = report.installed and not report.errors
-            self.alert("Liveries organised" if ok else "Organise finished with issues", report.summary("Moved"))
+            extra = (f"\n\nCleaned up the names of {names} livery package{'s' if names != 1 else ''}."
+                     if names else "")
+            self.alert("Liveries organised" if ok else "Organise finished with issues", report.summary("Moved") + extra)
             self.refresh(full=True, quiet=True)
         self.bg(work, done)
 
