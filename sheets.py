@@ -1510,6 +1510,7 @@ class InstallSheet(Sheet):
             install_root=community,
             install_roots={d: lcore.install_root_for(self.app.cfg, d) for d in lcore.DEVELOPERS})
         self._set_busy(True)
+        self.t0 = time.time()
         threading.Thread(target=self._worker, args=(list(self.items), opts), daemon=True).start()
 
     def _set_busy(self, busy):
@@ -1544,7 +1545,8 @@ class InstallSheet(Sheet):
             self._render_list()
         self.app.alert("Installation complete" if ok and not report.errors else "Installation finished with issues",
                        report.summary())
-        self.app.refresh(full=True)
+        t0 = getattr(self, "t0", time.time())
+        self.app.refresh(full=True, after=lambda: self.app.relink_new_installs(t0))
 
 
 class PickAircraftSheet(Sheet):

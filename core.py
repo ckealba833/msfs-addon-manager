@@ -25,7 +25,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 APP_NAME = "MSFS Addon Manager"
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.2.1"
 APP_AUTHOR = "Ridgeback"
 
 IS_WINDOWS = os.name == "nt"
@@ -112,7 +112,8 @@ DEFAULT_CONFIG = {
     "close_after_launch": False,
     "view": "list",
     "side_collapsed": [],
-    "livery_view": "grid",        # liveries: "grid" (cards) or "list"         # sidebar sections folded shut               # list | grid | gallery
+    "livery_view": "grid",
+    "liveries_unlinked": [],      # livery packages (folder names, lower case) kept out of Community on purpose        # liveries: "grid" (cards) or "list"         # sidebar sections folded shut               # list | grid | gallery
     "layout_v2": False,           # list view became the default (moves older settings over once)
     "clean_saved": None,          # Clean Community: the add-ons to put back on Restore (None = not cleaned)
     "auto_refresh": True,         # rescan when folders change in Explorer
@@ -163,7 +164,7 @@ def load_config() -> dict:
               "preset_lists", "install_paths", "folder_overrides"):
         if not isinstance(cfg.get(k), dict):
             cfg[k] = {}
-    for k in ("library_roots", "memory", "collapsed", "past_install_paths", "livery_collapsed",
+    for k in ("library_roots", "memory", "collapsed", "past_install_paths", "livery_collapsed", "liveries_unlinked",
               "side_collapsed"):
         if not isinstance(cfg.get(k), list):
             cfg[k] = []

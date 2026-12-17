@@ -1231,6 +1231,9 @@ class App(LiveryMixin):
             hidden = sum(l.hidden for l in self.items)
             count_txt = f"{n} {'livery' if n == 1 else 'liveries'}" + (f" of {total}" if n != total else "") + \
                 (f"  ·  {hidden} hidden" if hidden else "")
+            keys = {l.package.lower() for l in self.liv_in_view()}
+            if keys and keys <= set(self.cfg.get("liveries_unlinked", [])):
+                count_txt += "  ·  unlinked from Community"
         else:
             self.items = self.view_addons()
             self.kind = self.cfg.get("view", "grid")

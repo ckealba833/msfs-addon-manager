@@ -166,9 +166,13 @@ class LiveryMixin:
             folded = dev in collapsed
             rows.append(("livdev", lcore.developer_name(dev), LIV + LDEV + dev, str(n) if n else "", 0, (dev, folded)))
             if not folded:
+                unl = set(self.cfg.get("liveries_unlinked", []))
                 for a in items:
                     c = counts.get(a, 0)
-                    rows.append(("livac", lcore.short_name(a), LIV + a, str(c) if c else "", 1, None))
+                    pk = {l.package.lower() for l in self.liveries if l.aircraft == a}
+                    off = bool(pk) and pk <= unl
+                    rows.append(("livac", lcore.short_name(a), LIV + a, (f"{c} · off" if off else str(c)) if c else "",
+                                 1, None))
         return rows
 
     def toggle_livery_dev(self, dev):
@@ -245,6 +249,15 @@ class LiveryMixin:
         w2 = int(font.measure("Organise…") / k.scale) + 28
         Button(k, xr - s(w2), y, w2, 32, "Organise…", "glass", radius=9, font=font,
                command=lambda: self.offer_organise(), tags=T)
+        xr -= s(w2) + s(8)
+        keys = self.liv_packages()
+        if keys:
+            unl = set(self.cfg.get("liveries_unlinked", []))
+            link = bool(keys & unl)
+            label = "Link to Community" if link else "Unlink From Community"
+            w3 = int(font.measure(label) / k.scale) + 46
+            Button(k, xr - s(w3), y, w3, 32, label, "glass", icon_name="link" if link else "link_off", icon_size=13,
+                   radius=9, font=font, command=self.toggle_liveries_linked, tags=T)
 
     # ================================================== cards
     def _liv_geometry(self):
@@ -287,10 +300,13 @@ class LiveryMixin:
                            fill=rgb_hex((100, 170, 255)), font=k.font(12), tags=tags)
         if liv.hidden:
             pk = "Hidden · not in the sim"
+        elif self.liv_unlinked(liv):
+            pk = "Unlinked · not in the sim"
         else:
             pk = "Installed by Addon Manager" if liv.managed else lcore.source_label(liv.package, liv.package_dir)
         self.c.create_text(x + s(14), ty + s(77), anchor="nw", text=k.truncate(pk, k.font(11), s(cw - 28)),
-                           fill=rgb_hex((255, 190, 90)) if liv.hidden else TEXT3, font=k.font(11), tags=tags)
+                           fill=rgb_hex((255, 190, 90)) if liv.hidden or self.liv_unlinked(liv) else TEXT3,
+                           font=k.font(11), tags=tags)
         if liv.hidden:
             dim = k.photo(("thumbdim", tw, th), lambda: rounded(s(tw), s(th), s(10), (18, 18, 20, 150)))
             self.c.create_image(x + s(12), y + s(12), anchor="nw", image=dim, tags=tags)
@@ -373,8 +389,11 @@ class LiveryMixin:
             sub.append(liv.atc_id)
         if liv.hidden:
             sub.append("Hidden · not in the sim")
+        elif self.liv_unlinked(liv):
+            sub.append("Unlinked · not in the sim")
+        off = liv.hidden or self.liv_unlinked(liv)
         self.c.create_text(nx, cy + s(10), anchor="w", text=k.truncate("  ·  ".join(sub), k.font(11), s(nw - 12)),
-                           fill=rgb_hex((255, 190, 90)) if liv.hidden else TEXT3, font=k.font(11), tags=tags)
+                           fill=rgb_hex((255, 190, 90)) if off else TEXT3, font=k.font(11), tags=tags)
         source = "Installed by Addon Manager" if liv.managed else lcore.source_label(liv.package, liv.package_dir)
         vals = {"Registration": liv.atc_id or "-", "Variant": liv.variant or "-", "Source": source}
         for title, cx, cw in cols[1:]:
@@ -523,11 +542,87 @@ class LiveryMixin:
     def _link_livery_packages(self):
         """Livery packages installed outside Community reach the sim through links - made here, so
         there's nothing to switch on. (Hide/Show works per livery inside the package.)"""
-        todo = {k for k, a in self.by_key.items() if a.lm and not a.enabled}
+        unlinked = set(self.cfg.get("liveries_unlinked", []))
+        todo = {k for k, a in self.by_key.items() if a.lm and not a.enabled and k not in unlinked}
         if todo and not self.busy:
             self.change(todo, set(), explicit=todo, record=False,
                         after=lambda: self.set_status(f"Linked {len(todo)} livery "
                                                       f"package{'s' if len(todo) != 1 else ''} into Community."))
+
+    # ================================================== link / unlink
+    def liv_packages(self, livs=None) -> set[str]:
+        """Livery packages (keys) behind these liveries that are linked into Community - the ones that can be
+        unlinked. Packages that are real folders inside Community can't be."""
+        livs = self.liv_in_view() if livs is None else livs
+        out = set()
+        for l in livs:
+            k = l.package.lower()
+            a = self.by_key.get(k)
+            if a is not None and a.lm and not core.under(a.path, self.cfg.get("community_path") or "\0"):
+                out.add(k)
+        return out
+
+    def liv_in_view(self):
+        """Every livery of the aircraft / developer picked in the sidebar (ignoring search and filters)."""
+        sel = self.liv_sel()
+        visible = set(self.visible_aircraft())
+        if sel == "All":
+            return [l for l in self.liveries if l.aircraft in visible]
+        if sel.startswith(LDEV):
+            return [l for l in self.liveries if self.liv_dev_of(l.aircraft) == sel[len(LDEV):]]
+        return [l for l in self.liveries if l.aircraft == sel]
+
+    def liv_unlinked(self, liv) -> bool:
+        return liv.package.lower() in set(self.cfg.get("liveries_unlinked", []))
+
+    def set_liveries_linked(self, keys: set[str], link: bool):
+        if not keys or self.busy:
+            return
+        unl = set(self.cfg.get("liveries_unlinked", []))
+        unl = (unl - keys) if link else (unl | keys)
+        self.cfg["liveries_unlinked"] = sorted(unl)
+        self.save()
+        what = self.liv_title()
+        if link:
+            self.change(keys, set(), explicit=keys, record=False,
+                        after=lambda: self.toast(f"{what} linked - MSFS loads them again."))
+        else:
+            self.change(set(), keys, explicit=keys, record=False,
+                        after=lambda: self.toast(f"{what} unlinked - MSFS won't load them. Nothing was deleted."))
+
+    def toggle_liveries_linked(self):
+        keys = self.liv_packages()
+        if not keys:
+            return
+        unl = set(self.cfg.get("liveries_unlinked", []))
+        if keys & unl:                      # some or all unlinked -> link them all
+            self.set_liveries_linked(keys & unl, True)
+            return
+        n = sum(1 for l in self.liv_in_view() if l.package.lower() in keys)
+        self.confirm(f"Unlink {self.liv_title()}?",
+                     f"{n} {'livery' if n == 1 else 'liveries'} will be taken out of Community, so MSFS won't load "
+                     "them. They stay installed - link them again any time.\n\nInstalling new liveries for an "
+                     "unlinked aircraft links it again.", "Unlink",
+                     lambda: self.set_liveries_linked(keys, False))
+
+    def relink_new_installs(self, t0):
+        """After installing: unlinked packages that just got new liveries are linked again (you'd expect to see
+        what you just installed in the sim)."""
+        unl = set(self.cfg.get("liveries_unlinked", []))
+        fresh = set()
+        for l in self.liveries:
+            k = l.package.lower()
+            if k in unl:
+                try:
+                    st = os.stat(l.path)
+                except OSError:
+                    continue
+                if max(st.st_mtime, st.st_ctime) >= t0 - 2:
+                    fresh.add(k)
+        if fresh:
+            self.cfg["liveries_unlinked"] = sorted(unl - fresh)
+            self.save()
+            self._link_livery_packages()
 
     # ================================================== drag & drop
     def _drop_enter(self, e):

@@ -34,7 +34,9 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 - **Hide / Show** a livery without deleting it (undo with the toast or Ctrl+Z), **Delete** (optionally with its options files),
   **Organise** liveries installed some other way into one folder per aircraft.
 - **Install folders:** Community, one folder of your own, or one per developer. Folders outside
-  Community are linked in automatically - there's nothing to switch on.
+  Community are linked in automatically. **Unlink From Community** (in an aircraft's, developer's or
+  All Liveries view) takes them out so MSFS doesn't load them - nothing is deleted, and **Link to
+  Community** brings them back. Installing new liveries for an unlinked aircraft links it again.
 - **Settings → Liveries:** show all aircraft, aircraft folder fixes, Organise, Fix Long Paths.
 
 ### Add-ons
