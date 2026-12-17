@@ -157,13 +157,13 @@ class LiveryMixin:
                 counts[l.aircraft] = counts.get(l.aircraft, 0) + 1
         rows = [("head", "LIVERIES"),
                 ("item", "All Liveries", LIV + "All", str(sum(counts.values())), 0, "tag")]
-        collapsed = set(self.cfg.get("livery_collapsed", []))
+        expanded = set(self.cfg.get("livery_expanded", []))   # developers start folded until opened
         for dev in lcore.DEVELOPERS:
             items = [a for a in lcore.aircraft_of_developer(dev) if a in shown]
             if not items:
                 continue
             n = sum(counts.get(a, 0) for a in items)
-            folded = dev in collapsed
+            folded = dev not in expanded
             rows.append(("livdev", lcore.developer_name(dev), LIV + LDEV + dev, str(n) if n else "", 0, (dev, folded)))
             if not folded:
                 unl = set(self.cfg.get("liveries_unlinked", []))
@@ -176,9 +176,9 @@ class LiveryMixin:
         return rows
 
     def toggle_livery_dev(self, dev):
-        col = list(self.cfg.get("livery_collapsed", []))
-        col.remove(dev) if dev in col else col.append(dev)
-        self.cfg["livery_collapsed"] = col
+        exp = list(self.cfg.get("livery_expanded", []))
+        exp.remove(dev) if dev in exp else exp.append(dev)
+        self.cfg["livery_expanded"] = exp
         self.save()
         self._render_side_list()
 

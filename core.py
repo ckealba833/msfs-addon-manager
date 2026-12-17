@@ -25,7 +25,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 APP_NAME = "MSFS Addon Manager"
-APP_VERSION = "2.2.2"
+APP_VERSION = "2.2.3"
 APP_AUTHOR = "Ridgeback"
 
 IS_WINDOWS = os.name == "nt"
@@ -126,11 +126,11 @@ DEFAULT_CONFIG = {
     "folder_overrides": {},       # aircraft -> folder name under SimObjects/Airplanes
     "show_all_aircraft": False,
     "organise_dismissed": False,
-    "livery_collapsed": [],       # developers folded up in the sidebar
+    "livery_expanded": [],        # livery developers opened in the sidebar (the rest start folded)
     "last_browse_dir": "",
     "liveries_imported": False,   # settings taken over from the standalone MSFS Livery Manager once
     "last_view": "all",
-    "collapsed": [],              # library folders folded up in the sidebar
+    "expanded": [],               # library folders opened in the sidebar (the rest start folded)
     "sizes": {},                  # path -> [mtime, bytes] cache
     "backup_dir": "",
     "backup_days": 0,             # automatic backup every N days (0 = off)
@@ -164,7 +164,7 @@ def load_config() -> dict:
               "preset_lists", "install_paths", "folder_overrides"):
         if not isinstance(cfg.get(k), dict):
             cfg[k] = {}
-    for k in ("library_roots", "memory", "collapsed", "past_install_paths", "livery_collapsed", "liveries_unlinked",
+    for k in ("library_roots", "memory", "expanded", "past_install_paths", "livery_expanded", "liveries_unlinked",
               "side_collapsed"):
         if not isinstance(cfg.get(k), list):
             cfg[k] = []

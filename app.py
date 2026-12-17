@@ -641,7 +641,7 @@ class App(LiveryMixin):
         rows = []
         side_folders = [f for f in self.folders if not any(core.under(f, d) for d in self.lm_dirs)]
         if side_folders:
-            collapsed = set(self.cfg.get("collapsed", []))
+            expanded = set(self.cfg.get("expanded", []))   # folders start folded until opened
             counts = {}
             for f in self.folders:
                 inside = [a for a in self.addons if core.under(a.path, f)]
@@ -657,7 +657,7 @@ class App(LiveryMixin):
                 p = f
                 while core.norm(p) != core.norm(root):
                     p = os.path.dirname(p)
-                    if p in collapsed:
+                    if p not in expanded:
                         hidden = True
                         break
                 if hidden:
@@ -674,7 +674,7 @@ class App(LiveryMixin):
                 else:
                     label = os.path.basename(f)
                 rows.append(("folder", label, FOLDER + f, (on, tot) if tot else "", depth,
-                             (has_kids, f in collapsed, f)))
+                             (has_kids, f not in expanded, f)))
         return rows
 
     def set_sidebar_mode(self, mode):
@@ -866,9 +866,9 @@ class App(LiveryMixin):
             pass
 
     def toggle_folder(self, path):
-        col = list(self.cfg.get("collapsed", []))
-        col.remove(path) if path in col else col.append(path)
-        self.cfg["collapsed"] = col
+        exp = list(self.cfg.get("expanded", []))
+        exp.remove(path) if path in exp else exp.append(path)
+        self.cfg["expanded"] = exp
         self.save()
         self._render_side_list()
 

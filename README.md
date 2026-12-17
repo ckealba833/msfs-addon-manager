@@ -37,11 +37,12 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
   your library that weren't installed by the app - they're added to Community like any add-on.
 - **Hide / Show** a livery without deleting it (undo with the toast or Ctrl+Z), **Delete** (optionally with its options files),
   **Organise** liveries installed some other way into one folder per aircraft.
-- **Install folders:** Community, one folder of your own, or one per developer. Folders outside
+- **Install folders** (Settings → Liveries): Community, one folder of your own, or one per developer. Folders outside
   Community are linked in automatically. **Unlink From Community** (in an aircraft's, developer's or
   All Liveries view) takes them out so MSFS doesn't load them - nothing is deleted, and **Link to
   Community** brings them back. Installing new liveries for an unlinked aircraft links it again.
-- **Settings → Liveries:** show all aircraft, aircraft folder fixes, Organise, Fix Long Paths.
+- **Settings → Liveries:** install folders, show all aircraft, Organise, Fix Long Paths.
+  **Settings → Aircraft Folders:** fix an aircraft's folder name if its liveries don't appear in the sim.
 
 ### Add-ons
 
@@ -50,7 +51,7 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 - **Browse by Folders or Types:** the sidebar lists your add-ons either by your own folders or by type
   (Aircraft, Scenery, Library, Utility, Other, read from each manifest) - switch with **Folders | Types**
   in the sidebar. The Type filter above the list works in both. Every sidebar section folds shut with a
-  click on its heading.
+  click on its heading; folders and livery developers start folded and remember what you open.
 - **Details panel:** click an add-on to see it on the right - thumbnail, In Community switch, type,
   version, size, folder, what it needs and what needs it, presets and tags. **All Details…** opens
   everything. (On narrow windows the full details window opens instead.)
