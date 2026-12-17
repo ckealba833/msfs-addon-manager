@@ -16,6 +16,8 @@ change and published on this repository's **Releases** page as "Latest build". T
 
 ## What it does
 
+- **Built for:** each add-on shows whether it was built for MSFS 2024 or is an MSFS 2020 package
+  running in compatibility (read from its manifest.json), with a matching filter.
 - **Types:** the sidebar sorts every add-on by type (Aircraft, Livery, Scenery, Library, Utility,
   Other) from its own manifest.
 - **Sources:** each add-ons folder is shown with its own folders, or set to **By type** - then it's

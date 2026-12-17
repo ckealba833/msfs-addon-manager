@@ -29,7 +29,7 @@ SIDEBAR_W = 252
 CARD_MIN, CARD_EXTRA, CARD_GAP = 250, 152, 18     # cards stretch to fill the row
 TILE_MIN, TILE_GAP = 184, 14
 ROW_H = 44
-NAME_MIN = 260            # the list never squeezes an add-on's name below this
+NAME_MIN = 240            # the list never squeezes an add-on's name below this
 
 # views
 ALL, ON, OFF, ALWAYS, DUPES, COMMUNITY, FIXER, DEPS = "all", "on", "off", "always", "dupes", "community", "fixer", "deps"
@@ -42,6 +42,7 @@ LM_PURPLE = (191, 90, 242)
 FOLDER, PRESET = "folder:", "preset:"
 
 IN_C, OUT_C = "In Community", "Not in Community"
+BUILDS = {"MSFS 2024": "2024", "MSFS 2020": "2020"}
 SORTS = {"name": "Name", "recent": "Recently added", "size": "Size", "type": "Type"}
 
 
@@ -133,6 +134,7 @@ class App:
         self.state_filter = "All"
         self.type_filter = "Any"
         self.tag_filter = "Any"
+        self.build_filter = "Any"
         self.comm_filter = "All"
         self.search_text = ""
         self.pick: dict | None = None
@@ -498,8 +500,10 @@ class App:
                     continue
             if self.tag_filter != "Any" and self.tag_filter not in m.get("tags", []):
                 continue
+            if self.build_filter != "Any" and a.build != BUILDS[self.build_filter]:
+                continue
             if q:
-                hay = " ".join([a.name, a.title, a.creator, a.ctype, m.get("caption", ""), m.get("description", ""),
+                hay = " ".join([a.name, a.title, a.creator, a.ctype, "msfs " + a.build, m.get("caption", ""), m.get("description", ""),
                                 " ".join(m.get("tags", []))]).lower()
                 if not all(w in hay for w in q.split()):
                     continue
@@ -903,6 +907,7 @@ class App:
             if state_chips:
                 w += sum(max(50, self._w_text(c, 26)) for c in chips) + 8 + 10
             w += self._w_text(self._dd_label("Type", self.type_filter, "Any", compact), 30) + 8
+            w += self._w_text(self._dd_label("Built for", self.build_filter, "Any", compact), 30) + 8
             if self.cfg["tags"]:
                 w += self._w_text(self._dd_label("Tag", self.tag_filter, "Any", compact), 30) + 8
             w += self._w_text(self._dd_label("Sort", sort_label, "Name", compact), 30) + 8
@@ -921,6 +926,8 @@ class App:
                 if chips is short_chips else self.state_filter
             x = self._chip_row(x, y, chips, cur, lambda c: self.set_state_filter(to_state.get(c, c)))
         x = self._dropdown(x, y, "Type", self.type_filter, ["Any"] + core.TYPE_FILTERS, self.set_type_filter,
+                           compact=compact)
+        x = self._dropdown(x, y, "Built for", self.build_filter, ["Any"] + list(BUILDS), self.set_build_filter,
                            compact=compact)
         if self.cfg["tags"]:
             x = self._dropdown(x, y, "Tag", self.tag_filter, ["Any"] + sorted(self.cfg["tags"]), self.set_tag_filter,
@@ -1021,6 +1028,10 @@ class App:
 
     def set_type_filter(self, v):
         self.type_filter = v
+        self.rebuild()
+
+    def set_build_filter(self, v):
+        self.build_filter = v
         self.rebuild()
 
     def set_tag_filter(self, v):
@@ -1701,6 +1712,7 @@ class App:
             bits.insert(0, a.creator)
         if a.version:
             bits.append(f"v{a.version}")
+        bits.append(a.build)
         return "  ·  ".join(bits)
 
     def _card(self, a: core.Addon, x, y):
@@ -1790,10 +1802,11 @@ class App:
         s, k = self.kit.s, self.kit
         x = self.gx + s(14)
         avail = (self.gw - s(14) - s(10)) / k.scale - 94           # room right of checkbox + switch (unscaled)
-        cols = {"Status": 150, "Type": 96, "Version": 76, "Size": 80, "Folder": 160}
-        order = ["Status", "Type", "Version", "Size", "Folder"]
+        cols = {"Status": 150, "Type": 96, "Built for": 84, "Version": 76, "Size": 80, "Folder": 160}
+        order = ["Status", "Type", "Built for", "Version", "Size", "Folder"]
         actions = 80 if not self.pick else 0
-        steps = [("drop", "Folder"), ("drop", "Version"), ("drop", "Type"), ("dot", "Status"), ("drop", "Size")]
+        steps = [("drop", "Folder"), ("drop", "Version"), ("drop", "Built for"), ("drop", "Type"), ("dot", "Status"),
+                 ("drop", "Size")]
         while avail - actions - sum(cols.values()) - 10 < NAME_MIN and steps:
             how, col = steps.pop(0)
             if how == "drop":
@@ -1883,7 +1896,7 @@ class App:
                                                                        s(cols[1][2])),
                            fill=TEXT3, font=k.font(11), tags=tags + (hit,))
         vals = {"Type": a.ctype, "Version": a.version, "Size": core.human_size(self.size_of(a)),
-                "Folder": self.folder_label(a)}
+                "Folder": self.folder_label(a), "Built for": f"MSFS {a.build}"}
         for t, cx, cw, _key in cols[2:]:
             if (t == "Status" or (not t and cw == 30)) and not self.pick:
                 self._status_pill(a, cx, cy, tags + (hit,))

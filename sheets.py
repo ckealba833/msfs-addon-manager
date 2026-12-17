@@ -301,7 +301,8 @@ class AddonSheet(Sheet):
         x2 = 268
         self.text(x2, 24, k.truncate(app.caption(a), k.font(19, kind="semibold"), s(W - x2 - 70), 2), 19,
                   kind="semibold", width=W - x2 - 70)
-        sub = "  ·  ".join(p for p in (a.creator, a.ctype, f"v{a.version}" if a.version else "") if p)
+        sub = "  ·  ".join(p for p in (a.creator, a.ctype, f"v{a.version}" if a.version else "",
+                                        f"built for MSFS {a.build}") if p)
         self.text(x2, 78, sub, 12.5, rgb_hex(BLUE_TEXT), width=W - x2 - 28)
         state = ("In Community" if a.enabled else "Not in Community") + f"  ·  {core.human_size(app.size_of(a))}"
         if a.enabled and a.link_name:

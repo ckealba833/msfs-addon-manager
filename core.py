@@ -24,7 +24,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 APP_NAME = "MSFS Addon Manager"
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.3.0"
 APP_AUTHOR = "Ridgeback"
 
 IS_WINDOWS = os.name == "nt"
@@ -347,6 +347,7 @@ class Addon:
     link_name: str = ""
     duplicate: bool = False
     lm: bool = False         # a package of MSFS Livery Manager: can be linked, never moved/deleted here
+    build: str = "2020"      # sim it was built for: "2024" (MSFS 2024 SDK) or "2020" (runs in compatibility)
 
     @property
     def display(self) -> str:
@@ -371,6 +372,15 @@ def read_manifest(path: str) -> dict:
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def built_for(manifest: dict) -> str:
+    """Packages built with the MSFS 2024 tools say so in manifest.json ("builder" and
+    "minimum_compatibility_version"); MSFS 2020 packages have neither."""
+    builder = str(manifest.get("builder") or "")
+    if "2024" in builder or manifest.get("minimum_compatibility_version"):
+        return "2024"
+    return "2020"
 
 
 def type_label(content_type: str) -> str:
@@ -441,7 +451,7 @@ def scan_library(roots: list[str], lm_dirs: list[str] | None = None) -> tuple[li
                         folder=os.path.normpath(cur), title=str(m.get("title") or "").strip(),
                         creator=str(m.get("creator") or "").strip(), version=str(m.get("package_version") or ""),
                         ctype=type_label(str(m.get("content_type") or "")), package_deps=[d for d in deps if d],
-                        mtime=mt, lm=is_livery_manager(e.name, e.path, lm_dirs)))
+                        mtime=mt, lm=is_livery_manager(e.name, e.path, lm_dirs), build=built_for(m)))
                 else:
                     folders.append(os.path.normpath(e.path))
                     stack.append(e.path)
