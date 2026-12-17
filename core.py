@@ -24,7 +24,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 APP_NAME = "MSFS Addon Manager"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 APP_AUTHOR = "Ridgeback"
 
 IS_WINDOWS = os.name == "nt"

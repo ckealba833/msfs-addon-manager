@@ -34,6 +34,7 @@ NAME_MIN = 260            # the list never squeezes an add-on's name below this
 # views
 ALL, ON, OFF, ALWAYS, DUPES, COMMUNITY, FIXER, DEPS = "all", "on", "off", "always", "dupes", "community", "fixer", "deps"
 MISSING = "missing"
+LMV = "livery-manager"
 TYPE = "type:"
 TYPE_ICONS = {"Aircraft": "plane", "Livery": "tag", "Scenery": "pin", "Library": "box", "Utility": "gear",
               "Other": "layers"}
@@ -445,7 +446,12 @@ class App:
         return core.meta(self.cfg, a_or_key if isinstance(a_or_key, str) else a_or_key.key)
 
     def caption(self, a: core.Addon) -> str:
-        return self.m(a).get("caption") or a.display
+        c = self.m(a).get("caption") or a.display
+        if a.lm:                       # its own section says where it's from
+            for suffix in (" (MSFS Livery Manager)", " (PMDG Livery Manager)"):
+                if c.endswith(suffix):
+                    c = c[:-len(suffix)]
+        return c
 
     def tags_of(self, a) -> list[str]:
         return [t for t in self.m(a).get("tags", []) if t in self.cfg["tags"]]
@@ -473,13 +479,15 @@ class App:
                 continue
             if v == MISSING and a.key not in self.problems:
                 continue
+            if v == LMV and not a.lm:
+                continue
             if v.startswith(TYPE) and (a.ctype if a.ctype in core.TYPE_FILTERS else "Other") != v[len(TYPE):]:
                 continue
             if v.startswith(FOLDER) and not core.under(a.path, v[len(FOLDER):]):
                 continue
             if preset_keys is not None and a.key not in preset_keys:
                 continue
-            if v in (ALL, ALWAYS, DUPES, MISSING) or v.startswith((FOLDER, PRESET, TYPE)):
+            if v in (ALL, ALWAYS, DUPES, MISSING, LMV) or v.startswith((FOLDER, PRESET, TYPE)):
                 if self.state_filter == IN_C and not a.enabled or self.state_filter == OUT_C and a.enabled:
                     continue
             if self.pick and self.pick.get("only") and a.key not in self.pick["chosen"]:
@@ -580,8 +588,13 @@ class App:
                 if t in by_type:
                     n_on = sum(a.enabled for a in by_type[t])
                     rows.append(("item", t, TYPE + t, f"{n_on}/{len(by_type[t])}", 0, TYPE_ICONS[t]))
+        lm_pk = [a for a in shown if a.lm]
+        if lm_pk:                      # one section for every MSFS Livery Manager folder
+            rows.append(("head", "MSFS LIVERY MANAGER"))
+            rows.append(("item", "Livery Packages", LMV, f"{sum(a.enabled for a in lm_pk)}/{len(lm_pk)}", 0, "tag"))
         flat = [r for r in self.cfg.get("flat_roots", [])]
-        side_folders = [f for f in self.folders if not any(core.under(f, r) for r in flat)]
+        side_folders = [f for f in self.folders if not any(core.under(f, r) for r in flat)
+                        and not any(core.under(f, d) for d in self.lm_dirs)]
         if side_folders:
             rows.append(("head", "FOLDERS"))
             collapsed = set(self.cfg.get("collapsed", []))
@@ -757,7 +770,7 @@ class App:
         if self.pick:
             return self.pick["title"]
         return {ALL: "All Add-ons", ON: IN_C, OFF: OUT_C, ALWAYS: "Always On", DUPES: "Same Name",
-                MISSING: "Missing Dependencies",
+                MISSING: "Missing Dependencies", LMV: "MSFS Livery Manager",
                 COMMUNITY: "Community Folder", FIXER: "Conflict Fixer", DEPS: "Dependencies"}.get(v) or (
             v[len(PRESET):] if v.startswith(PRESET) else v[len(TYPE):] if v.startswith(TYPE) else
             (self.cfg["root_captions"].get(v[len(FOLDER):]) or
@@ -870,7 +883,7 @@ class App:
         y = s(100)
         v = self.view
         W, _ = self.size()
-        state_chips = v in (ALL, ALWAYS, DUPES, MISSING) or v.startswith((FOLDER, PRESET, TYPE))
+        state_chips = v in (ALL, ALWAYS, DUPES, MISSING, LMV) or v.startswith((FOLDER, PRESET, TYPE))
         if v.startswith(PRESET):
             name = v[len(PRESET):]
             full = [("Apply Preset", "check"), ("Add On Top", None), ("Turn Off", None), ("Edit", None), ("", "more")]
@@ -1606,6 +1619,8 @@ class App:
     def folder_label(self, a) -> str:
         """Where an add-on lives, as shown on rows and cards: its folder path inside the library, or just
         the source folder's name for folders set to 'By type'."""
+        if a.lm and any(core.under(a.path, d) for d in self.lm_dirs):
+            return "MSFS Livery Manager"
         if any(core.norm(a.root) == core.norm(r) for r in self.cfg.get("flat_roots", [])):
             return os.path.basename(a.root.rstrip("\\/")) or a.root
         rel = os.path.relpath(a.folder, a.root)
