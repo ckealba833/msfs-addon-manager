@@ -29,6 +29,7 @@ SIDEBAR_W = 252
 CARD_MIN, CARD_EXTRA, CARD_GAP = 250, 152, 18     # cards stretch to fill the row
 TILE_MIN, TILE_GAP = 184, 14
 ROW_H = 44
+NAME_MIN = 260            # the list never squeezes an add-on's name below this
 
 # views
 ALL, ON, OFF, ALWAYS, DUPES, COMMUNITY, FIXER, DEPS = "all", "on", "off", "always", "dupes", "community", "fixer", "deps"
@@ -651,10 +652,6 @@ class App:
         T = ("main", "chrome")
         self.c.create_image(x0, 0, anchor="nw", image=self.strip_photo, tags=T)
         self.c.create_line(x0, self.top_h - 1, W, self.top_h - 1, fill="#333337", tags=T)
-        title = self.view_title()
-        tf = k.font(28, "bold", "display")
-        self.c.create_text(self.gx, s(26), anchor="nw", text=k.truncate(title, tf, self.gw - s(620)), fill=TEXT,
-                           font=tf, tags=T)
         self.count_item = self.c.create_text(self.gx, s(66), anchor="nw", text="", fill=TEXT2, font=k.font(13),
                                              tags=T)
         bx = W - s(24) - s(170)
@@ -674,9 +671,16 @@ class App:
                 Button(k, bx + s(4 + i * 32), s(32), 30, 28, "", "chip_on" if self.cfg.get("view") == mode
                        else "chip", icon_name=ic, icon_size=14, radius=7,
                        command=lambda m=mode: self.set_layout(m), tags=T)
-        bx -= s(258)
-        under = self.wallpaper_at(bx + s(120), s(46))
-        self.search = Entry(k, bx, s(28), 248, 36, under, placeholder="Search add-ons", icon_name="search",
+        title = self.view_title()
+        tf = k.font(28, "bold", "display")
+        room = (bx - s(10) - self.gx) / k.scale             # unscaled space left for title + search
+        title_w = int(tf.measure(title) / k.scale) + 24
+        search_w = int(max(170, min(248, room - min(title_w, 300))))
+        bx -= s(search_w + 10)
+        self.c.create_text(self.gx, s(26), anchor="nw", text=k.truncate(title, tf, bx - self.gx - s(14)),
+                           fill=TEXT, font=tf, tags=T)
+        under = self.wallpaper_at(bx + s(search_w / 2), s(46))
+        self.search = Entry(k, bx, s(28), search_w, 36, under, placeholder="Search add-ons", icon_name="search",
                             text=self.search_text, on_change=self._search_soon, tags=T)
         self.main_entries = [self.search]
         if self.pick:
@@ -705,10 +709,16 @@ class App:
             cx += s(w)
         return x + s(total) + s(10)
 
-    def _dropdown(self, x, y, title, current, options, pick, default="Any"):
+    @staticmethod
+    def _dd_label(title, current, default, compact):
+        if compact:
+            return f"{current if current != default else title}  ▾"
+        return f"{title}: {current}  ▾"
+
+    def _dropdown(self, x, y, title, current, options, pick, default="Any", compact=False):
         s, k = self.kit.s, self.kit
         font = k.font(12.5, kind="semibold")
-        label = f"{title}: {current}  ▾"
+        label = self._dd_label(title, current, default, compact)
         ww = int(font.measure(label) / k.scale) + 30
         Button(k, x, y, ww, 32, label, "chip_on" if current != default else "glass", radius=9, font=font,
                command=lambda: Menu(self, x, y + s(36), [(o, (lambda oo=o: pick(oo)), ("check", o == current))
@@ -725,34 +735,73 @@ class App:
                font=font, command=command, tags=("main", "chrome"))
         return x_right - s(w) - s(8)
 
+    def _w_text(self, text, extra):
+        k = self.kit
+        return int(k.font(12.5, kind="semibold").measure(text) / k.scale) + extra
+
     def _build_filter_bar(self):
-        s = self.kit.s
+        s, k = self.kit.s, self.kit
         y = s(100)
-        x = self.gx
-        if self.view in (ALL, ALWAYS, DUPES) or self.view.startswith(FOLDER) or self.view.startswith(PRESET):
-            x = self._chip_row(x, y, ["All", IN_C, OUT_C], self.state_filter, self.set_state_filter)
-        x = self._dropdown(x, y, "Type", self.type_filter, ["Any"] + core.TYPE_FILTERS, self.set_type_filter)
-        if self.cfg["tags"]:
-            x = self._dropdown(x, y, "Tag", self.tag_filter, ["Any"] + sorted(self.cfg["tags"]), self.set_tag_filter)
-        x = self._dropdown(x, y, "Sort", SORTS[self.cfg.get("sort", "name")], list(SORTS.values()), self.set_sort,
-                           default="Name")
-        W, _ = self.size()
-        xr = W - s(24)
         v = self.view
+        W, _ = self.size()
+        state_chips = v in (ALL, ALWAYS, DUPES) or v.startswith(FOLDER) or v.startswith(PRESET)
         if v.startswith(PRESET):
             name = v[len(PRESET):]
-            xr = self._bar_button(xr, "", lambda: self.preset_menu(name, xr), icon_name="more", width=40)
-            xr = self._bar_button(xr, "Edit", lambda: self.start_pick("preset", name))
-            xr = self._bar_button(xr, "Turn Off", lambda: self.apply_preset(name, "remove"))
-            xr = self._bar_button(xr, "Add On Top", lambda: self.apply_preset(name, "add"))
-            self._bar_button(xr, "Apply Preset", lambda: self.apply_preset(name, "replace"), "primary",
-                             icon_name="check")
+            full = [("Apply Preset", "check"), ("Add On Top", None), ("Turn Off", None), ("Edit", None), ("", "more")]
+            short = [("Apply", "check"), ("Add", None), ("Remove", None), ("Edit", None), ("", "more")]
         else:
+            more = [("", "more")] if v.startswith(FOLDER) else []
+            full = [("Add All to Community", None), ("Remove All", None)] + more
+            short = [("Add All", None), ("Remove All", None)] + more
+
+        def right_w(btns):
+            return sum((40 if not t else self._w_text(t, 44 if ic else 28)) + 8 for t, ic in btns)
+
+        sort_label = SORTS[self.cfg.get("sort", "name")]
+
+        def left_w(chips, compact):
+            w = 0
+            if state_chips:
+                w += sum(max(50, self._w_text(c, 26)) for c in chips) + 8 + 10
+            w += self._w_text(self._dd_label("Type", self.type_filter, "Any", compact), 30) + 8
+            if self.cfg["tags"]:
+                w += self._w_text(self._dd_label("Tag", self.tag_filter, "Any", compact), 30) + 8
+            w += self._w_text(self._dd_label("Sort", sort_label, "Name", compact), 30) + 8
+            return w
+        room = (W - s(24) - self.gx) / k.scale - 12
+        long_chips, short_chips = ["All", IN_C, OUT_C], ["All", "In", "Not in"]
+        for c_, b_, cp in ((long_chips, full, False), (long_chips, short, False), (short_chips, short, False),
+                           (short_chips, short, True)):
+            chips, btns, compact = c_, b_, cp
+            if left_w(c_, cp) + right_w(b_) <= room:
+                break
+        x = self.gx
+        if state_chips:
+            to_state = {"In": IN_C, "Not in": OUT_C}
+            cur = {IN_C: "In", OUT_C: "Not in"}.get(self.state_filter, self.state_filter) \
+                if chips is short_chips else self.state_filter
+            x = self._chip_row(x, y, chips, cur, lambda c: self.set_state_filter(to_state.get(c, c)))
+        x = self._dropdown(x, y, "Type", self.type_filter, ["Any"] + core.TYPE_FILTERS, self.set_type_filter,
+                           compact=compact)
+        if self.cfg["tags"]:
+            x = self._dropdown(x, y, "Tag", self.tag_filter, ["Any"] + sorted(self.cfg["tags"]), self.set_tag_filter,
+                               compact=compact)
+        self._dropdown(x, y, "Sort", sort_label, list(SORTS.values()), self.set_sort, default="Name", compact=compact)
+        xr = W - s(24)
+        if v.startswith(PRESET):
+            cmds = [lambda: self.apply_preset(name, "replace"), lambda: self.apply_preset(name, "add"),
+                    lambda: self.apply_preset(name, "remove"), lambda: self.start_pick("preset", name),
+                    lambda: self.preset_menu(name, W - s(24))]
+            styles = ["primary", "glass", "glass", "glass", "glass"]
+        else:
+            cmds = [lambda: self.bulk(True), lambda: self.bulk(False)]
+            styles = ["glass", "glass"]
             if v.startswith(FOLDER):
                 path = v[len(FOLDER):]
-                xr = self._bar_button(xr, "", lambda: self.folder_menu(path, xr), icon_name="more", width=40)
-            xr = self._bar_button(xr, "Remove All", lambda: self.bulk(False))
-            self._bar_button(xr, "Add All to Community", lambda: self.bulk(True))
+                cmds.append(lambda: self.folder_menu(path, W - s(24)))
+                styles.append("glass")
+        for (t, ic), cmd, st in reversed(list(zip(btns, cmds, styles))):
+            xr = self._bar_button(xr, t, cmd, st, icon_name=ic, width=40 if not t else None)
 
     def _build_pick_bar(self):
         s, k = self.kit.s, self.kit
@@ -948,6 +997,8 @@ class App:
             return
         draw = {"grid": self._card, "gallery": self._tile, "list": self._row, "community": self._comm_row,
                 "fixer": self._fixer_row, "deps": self._deps_row}[self.kind]
+        if self.kind == "list":
+            self._cols = self.list_columns()
         lo, hi = self.scroll_y - self.item_h, self.scroll_y + H - self.content_top + self.item_h
         for it, x, y in self.pos:
             if y < lo or y > hi:
@@ -1175,25 +1226,46 @@ class App:
         self._hit(hit, a)
 
     def list_columns(self):
-        """(title, x, width, sort key) for the list view."""
-        s = self.kit.s
+        """(title, x, width, sort key) for the list view. Widths are unscaled.
+
+        The name always keeps at least NAME_MIN; when the window is narrow the less important
+        columns drop out (Folder, then Version, then Type), Status shrinks to a dot, then Size goes."""
+        s, k = self.kit.s, self.kit
         x = self.gx + s(14)
-        W = self.gx + self.gw
-        cols = [("", x, 50, None), ("Name", x + s(62), 0, "name")]
-        right = [("Status", 150, None), ("Type", 96, "type"), ("Version", 76, None), ("Size", 80, "size"),
-                 ("Folder", 160, None), ("", 80, None)]
-        xr = W - s(10)
-        placed = []
-        for t, w, key in reversed(right):
-            xr -= s(w)
-            placed.append((t, xr, w, key))
-        name_w = placed[-1][1] - (x + s(62)) - s(10)
-        cols[1] = ("Name", x + s(62), name_w, "name")
-        return cols + list(reversed(placed))
+        avail = (self.gw - s(14) - s(10)) / k.scale - 62           # room right of the switch (unscaled)
+        cols = {"Status": 150, "Type": 96, "Version": 76, "Size": 80, "Folder": 160}
+        order = ["Status", "Type", "Version", "Size", "Folder"]
+        actions = 80 if not self.pick else 0
+        steps = [("drop", "Folder"), ("drop", "Version"), ("drop", "Type"), ("dot", "Status"), ("drop", "Size")]
+        while avail - actions - sum(cols.values()) - 10 < NAME_MIN and steps:
+            how, col = steps.pop(0)
+            if how == "drop":
+                cols.pop(col, None)
+            else:
+                cols[col] = 30
+        name_w = max(80, avail - actions - sum(cols.values()) - 10)
+        out = [("", x, 50, None), ("Name", x + s(62), name_w, "name")]
+        cx = x + s(62 + name_w + 10)
+        keys = {"Type": "type", "Size": "size"}
+        for t in order:
+            if t in cols:
+                out.append(("" if t == "Status" and cols[t] < 60 else t, cx, cols[t], keys.get(t)))
+                if t == "Status":
+                    self._status_compact = cols[t] < 60
+                cx += s(cols[t])
+        if "Status" not in cols:
+            self._status_compact = True
+        out.append(("", cx, actions, None))
+        return out
 
     def _status_pill(self, a, x, cy, tags):
         s, k = self.kit.s, self.kit
         f = k.font(11.5, kind="semibold")
+        if getattr(self, "_status_compact", False):        # narrow window: just a dot
+            col = GREEN if a.enabled else (99, 99, 106)
+            d = k.photo(("kdot", col), lambda: rounded(s(10), s(10), s(5), (*col, 255)))
+            self.c.create_image(x + s(4), cy, anchor="w", image=d, tags=tags)
+            return
         if a.enabled:
             w = int(f.measure(IN_C) / k.scale) + 30
             img = k.photo(("statpill", True, w), lambda: rounded(s(w), s(24), s(12), (*GREEN, 50), (*GREEN, 150)))
@@ -1217,16 +1289,19 @@ class App:
                                                                    tint)[0], slot="rowhover-on" if on else "rowhover")
         k.bind(tag, "<Enter>", lambda e: self.c.itemconfigure(bg, image=hover))
         k.bind(tag, "<Leave>", lambda e: self.c.itemconfigure(bg, image=normal))
-        cols = self.list_columns()
+        cols = self._cols
         cy = y + s(ROW_H) / 2
         self._addon_switch(a, cols[0][1], cy - s(14), tags)
         name = self.caption(a)
         nf = k.font(13, kind="semibold")
         nx = cols[1][1]
-        tx = self.c.create_text(nx, cy - s(7), anchor="w", text=k.truncate(name, nf, s(cols[1][2]) * 0.62),
+        full = s(cols[1][2])
+        tagw = sum(int(k.font(10.5, kind="semibold").measure(t)) + s(20) for t in self.tags_of(a))
+        name_max = full - min(tagw + s(8), full * 0.35) if tagw else full
+        tx = self.c.create_text(nx, cy - s(7), anchor="w", text=k.truncate(name, nf, name_max),
                                 fill=TEXT if a.enabled or self.pick else "#C9C9D1", font=nf, tags=tags + (hit,))
         bb = self.c.bbox(tx)
-        self._tag_dots(a, bb[2] + s(8), cy - s(16), nx + s(cols[1][2]), tags + (hit,))
+        self._tag_dots(a, bb[2] + s(8), cy - s(16), nx + full, tags + (hit,))
         sub = a.creator or a.name
         marks = [t for t, on in (("Always on", self.m(a).get("persistent")), ("Never", self.m(a).get("never")),
                                  ("Same name", a.duplicate)) if on]
@@ -1237,7 +1312,7 @@ class App:
         vals = {"Type": a.ctype, "Version": a.version, "Size": core.human_size(self.size_of(a)),
                 "Folder": "" if folder == "." else folder.replace("\\", " › ")}
         for t, cx, cw, _key in cols[2:]:
-            if t == "Status" and not self.pick:
+            if (t == "Status" or (not t and cw == 30)) and not self.pick:
                 self._status_pill(a, cx, cy, tags + (hit,))
             if t in vals:
                 self.c.create_text(cx, cy, anchor="w", text=k.truncate(vals[t], k.font(12), s(cw - 10)),
