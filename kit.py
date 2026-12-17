@@ -416,7 +416,8 @@ BUTTON_STYLES = {
 
 class Button:
     def __init__(self, kit: UIKit, x, y, w, h, text="", style="glass", icon_name=None, command=None,
-                 tags=(), radius=None, font=None, align="center", right_text=None, icon_size=16):
+                 tags=(), radius=None, font=None, align="center", right_text=None, icon_size=16, reserve=0):
+        """reserve: extra real pixels kept free on the right (for something drawn beside right_text)."""
         self.kit, self.c = kit, kit.c
         self.tag = kit.tag("btn")
         self.tags = (self.tag, *tags)
@@ -441,6 +442,7 @@ class Button:
             room = s(w) - s(24) - (s(icon_size) + s(7) if ic else 0)
             if right_text:
                 room -= kit.font(12).measure(str(right_text)) + s(10)
+            room -= reserve
             if font.measure(text) > room:
                 text = kit.truncate(text, font, max(room, s(20)))
         tw = font.measure(text) if text else 0

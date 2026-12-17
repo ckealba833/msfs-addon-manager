@@ -872,7 +872,7 @@ class App(LiveryMixin):
                 rt = k.tag("srow")
                 Button(k, x0 + s(8), y, w - 16, 30, label, "row_on" if on else "row", align="left", radius=8,
                        icon_name=ic, icon_size=14, font=k.font(13), right_text=self._count(right), command=cmd,
-                       tags=tags + (rt,))
+                       tags=tags + (rt,), reserve=self._on_count_w(right))
                 self._on_count(right, x0 + s(w - 8), y, on, tags + (rt,))
                 if view and view.startswith(PRESET):
                     k.bind(rt, "<Button-3>", lambda e, n=view[len(PRESET):]: self.preset_menu(n, e.x, e.y, "left"))
@@ -903,7 +903,8 @@ class App(LiveryMixin):
                 rt = k.tag("srow")
                 b = Button(k, x0 + s(34 + ind), y, w - 42 - ind, 30, label, "row_on" if on else "row", align="left",
                            radius=8, font=k.font(13, kind="semibold" if depth == 0 else "text"),
-                           right_text=self._count(right), command=lambda v=view: self.select_view(v), tags=tags + (rt,))
+                           right_text=self._count(right), command=lambda v=view: self.select_view(v), tags=tags + (rt,),
+                           reserve=self._on_count_w(right))
                 self._on_count(right, x0 + s(w - 8), y, on, tags + (rt,))
                 k.bind(rt, "<Button-3>", lambda e, p=path: self.folder_menu(p, e.x, e.y, "left"))
                 if col and not on:
@@ -915,6 +916,13 @@ class App(LiveryMixin):
     def _count(right):
         """Sidebar count: (in Community, total) shows the total; the in-Community part is drawn green beside it."""
         return str(right[1]) if isinstance(right, tuple) else right
+
+    def _on_count_w(self, right):
+        """Real pixels the green in-Community count takes (with its dot and gap), so labels stop before it."""
+        if not (isinstance(right, tuple) and right[0]):
+            return 0
+        s = self.kit.s
+        return self.kit.font(12, kind="semibold").measure(str(right[0])) + s(5) + s(6) + s(12)
 
     def _on_count(self, right, x_right, y, selected, tags):
         if not (isinstance(right, tuple) and right[0]):
