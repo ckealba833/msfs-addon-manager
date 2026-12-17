@@ -300,15 +300,24 @@ class AddonSheet(Sheet):
                   kind="semibold", width=W - x2 - 70)
         sub = "  ·  ".join(p for p in (a.creator, a.ctype, f"v{a.version}" if a.version else "") if p)
         self.text(x2, 78, sub, 12.5, rgb_hex(BLUE_TEXT), width=W - x2 - 28)
-        state = ("On" if a.enabled else "Off") + f"  ·  {core.human_size(app.size_of(a))}"
+        state = ("In Community" if a.enabled else "Not in Community") + f"  ·  {core.human_size(app.size_of(a))}"
         if a.enabled and a.link_name:
             state += f"  ·  linked as “{a.link_name}”"
         self.text(x2, 100, state, 12, rgb_hex(GREEN) if a.enabled else TEXT2, width=W - x2 - 28)
         p = self.text(x2, 122, k.truncate(a.path.replace("\\", "/"), k.font(11), s(W - x2 - 28)), 11, TEXT3)
         self.c.tag_bind(p, "<Button-1>", lambda e: open_in_explorer(a.path))
+        warn = []
         if a.duplicate:
-            self.text(x2, 140, "Another add-on has the same folder name - only one of them can be on.", 11,
-                      "#FF9F0A", width=W - x2 - 28)
+            warn.append("Another add-on has the same folder name - only one of them can be on.")
+        if a.key in app.problems:
+            off = [app.dep_name(d) for d, why in app.problems[a.key] if why == "off"]
+            gone = [d for d, why in app.problems[a.key] if why == "missing"]
+            if off:
+                warn.append("Needs " + ", ".join(off) + " - not in Community.")
+            if gone:
+                warn.append("Needs " + ", ".join(gone) + " - not installed.")
+        if warn:
+            self.text(x2, 140, k.truncate("  ".join(warn), k.font(11), s(W - x2 - 28)), 11, "#FF9F0A")
 
         y = 166
         self.section(28, y, "Name shown")
@@ -396,8 +405,8 @@ class AddonSheet(Sheet):
             h = 28
         y += 18 + h + 14
         names = lambda keys: ", ".join(app.caption(app.by_key[x]) if x in app.by_key else x for x in keys) or "Nothing"
-        rows = (("NEEDS", "Turns on with it", core.deps_of(self.cfg, a.key), "deps"),
-                ("NEEDED BY", "Needs this one", core.dependents_of(self.cfg, a.key), "dependents"),
+        rows = (("NEEDS", "Turns on with it", core.deps_of(self.cfg, a.key, app.by_key), "deps"),
+                ("NEEDED BY", "Needs this one", core.dependents_of(self.cfg, a.key, app.by_key), "dependents"),
                 ("TURNS OFF", "When this turns on", core.conflicts_of(self.cfg, a.key), "conflicts"))
         gw = W - 56
         self.c.create_image(self.X(28), self.Y(y), anchor="nw", tags=(self.tag, T), image=self.kit.photo(
@@ -802,7 +811,8 @@ class SettingsSheet(Sheet):
                                         "warn_sim_running", "copy_from_community", "hide_empty_folders",
                                         "preset_auto_new", "launch_target", "launch_exe", "fast_launch",
                                         "ask_preset_on_launch", "close_after_launch", "official_enabled",
-                                        "official_path", "official_library", "backup_dir", "backup_days")}
+                                        "official_path", "official_library", "backup_dir", "backup_days",
+                                        "auto_refresh")}
         self.v["library_roots"] = list(c["library_roots"])
         self.v["sim_version"] = self.v["sim_version"] or "MS_STORE"
         self.tab = "General"
@@ -938,7 +948,7 @@ class SettingsSheet(Sheet):
         roots = self.v["library_roots"]
         top = y + 52
         h = max(1, len(roots)) * 50 + 8
-        h = min(h, self.H - top - 190)
+        h = min(h, self.H - top - 262)
         self.c.create_image(self.X(28), self.Y(top), anchor="nw", tags=self.T(), image=self.kit.photo(
             ("grp", W - 56, h), lambda: rounded(self.kit.s(W - 56), self.kit.s(h), self.kit.s(12), (255, 255, 255, 14),
                                                 (255, 255, 255, 22), sheen=False)))
@@ -960,6 +970,10 @@ class SettingsSheet(Sheet):
         self.group(28, y + 18, W - 56, 58)
         self.switch(44, y + 27, W - 88, "copy_from_community", "Copy, then delete (instead of move)",
                     "Slower, but safer when Community and the library are on different drives")
+        y += 90
+        self.group(28, y, W - 56, 58)
+        self.switch(44, y + 9, W - 88, "auto_refresh", "Refresh automatically",
+                    "Rescan when add-ons are added, removed or renamed in Explorer")
 
     def _launch(self, y):
         W = self.W

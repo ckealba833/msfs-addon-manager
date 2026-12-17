@@ -24,7 +24,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 APP_NAME = "MSFS Addon Manager"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_AUTHOR = "Ridgeback"
 
 IS_WINDOWS = os.name == "nt"
@@ -79,6 +79,8 @@ DEFAULT_CONFIG = {
     "close_after_launch": False,
     "view": "list",               # list | grid | gallery
     "layout_v2": False,           # list view became the default (moves older settings over once)
+    "clean_saved": None,          # Clean Community: the add-ons to put back on Restore (None = not cleaned)
+    "auto_refresh": True,         # rescan when folders change in Explorer
     "last_view": "all",
     "collapsed": [],              # library folders folded up in the sidebar
     "sizes": {},                  # path -> [mtime, bytes] cache
@@ -273,6 +275,51 @@ def remove_link(link: str) -> None:
 
 
 # --------------------------------------------------------------------------
+# MSFS Livery Manager (Ridgeback) - its folders are left alone
+# --------------------------------------------------------------------------
+
+LM_PREFIX = "livery-manager-"
+LM_APPS = ("MSFS Livery Manager", "PMDG Livery Manager")
+
+
+def livery_manager_dirs() -> list[str]:
+    """Install folders MSFS Livery Manager uses (from its own settings), besides Community."""
+    base = os.environ.get("APPDATA") or os.path.expanduser("~/.config")
+    out: list[str] = []
+    for app in LM_APPS:
+        try:
+            with open(os.path.join(base, app, "config.json"), "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        paths = [data.get("install_path")] + list((data.get("install_paths") or {}).values()) + \
+            list(data.get("past_install_paths") or [])
+        for p in paths:
+            if p and isinstance(p, str) and os.path.isdir(p) and p not in out:
+                out.append(os.path.normpath(p))
+    return out
+
+
+def is_livery_manager(name: str, path: str | None = None, lm_dirs: list[str] | None = None) -> bool:
+    if name.lower().startswith(LM_PREFIX):
+        return True
+    return bool(path and lm_dirs and any(under(path, d) for d in lm_dirs))
+
+
+def dir_signature(paths: list[str]) -> tuple:
+    """Cheap fingerprint of folders: changes when something is added, removed or renamed in them."""
+    out = []
+    for p in paths:
+        try:
+            out.append((p, os.stat(p).st_mtime_ns))
+        except OSError:
+            out.append((p, 0))
+    return tuple(out)
+
+
+# --------------------------------------------------------------------------
 # Library scan
 # --------------------------------------------------------------------------
 
@@ -355,8 +402,9 @@ def _key(name: str) -> str:
     return name.lower()
 
 
-def scan_library(roots: list[str]) -> tuple[list[Addon], list[str]]:
-    """Every add-on in the library roots, and every category folder (for the sidebar)."""
+def scan_library(roots: list[str], lm_dirs: list[str] | None = None) -> tuple[list[Addon], list[str]]:
+    """Every add-on in the library roots, and every category folder (for the sidebar).
+    MSFS Livery Manager's folders are skipped - they belong to that app."""
     addons: list[Addon] = []
     folders: list[str] = []
     for root in roots:
@@ -372,6 +420,8 @@ def scan_library(roots: list[str]) -> tuple[list[Addon], list[str]]:
                 continue
             for e in entries:
                 if not e.is_dir() or e.name.startswith((".", "_")) and e.name != "_":
+                    continue
+                if is_livery_manager(e.name, e.path, lm_dirs):
                     continue
                 if os.path.isfile(os.path.join(e.path, "manifest.json")):
                     m = read_manifest(e.path)
@@ -407,7 +457,7 @@ def scan_library(roots: list[str]) -> tuple[list[Addon], list[str]]:
 
 
 def scan_community(community: str, addons: list[Addon], roots: list[str],
-                   official: str | None = None) -> list[CommunityItem]:
+                   official: str | None = None, lm_dirs: list[str] | None = None) -> list[CommunityItem]:
     """What's in Community (and links in the Official folder), and which add-ons are on.
     Marks Addon.enabled in place."""
     by_path = {norm(a.path): a for a in addons}
@@ -433,6 +483,11 @@ def scan_community(community: str, addons: list[Addon], roots: list[str],
         return out
     for e in entries:
         if e.name.startswith("."):
+            continue
+        if is_livery_manager(e.name, link_target(e.path) if is_link(e.path) else e.path, lm_dirs):
+            m = read_manifest(e.path) if os.path.isdir(e.path) else {}
+            out.append(CommunityItem(e.name, e.path, "livery_manager", link_target(e.path) if is_link(e.path) else None,
+                                     title=str(m.get("title") or ""), ctype="Livery"))
             continue
         if is_link(e.path):
             t = link_target(e.path)
@@ -510,16 +565,60 @@ def link_name_for(cfg: dict, a: Addon) -> str:
     return meta(cfg, a.key).get("link_name") or a.name
 
 
-def deps_of(cfg: dict, key: str) -> list[str]:
-    return list(meta(cfg, key).get("deps", []))
+def deps_of(cfg: dict, key: str, addons: dict | None = None) -> list[str]:
+    """What an add-on needs: the ones you set, plus (when addons is given) the libraries its own
+    manifest.json declares that are in your library."""
+    out = list(meta(cfg, key).get("deps", []))
+    a = addons.get(key) if addons else None
+    if a:
+        for d in declared_deps(a, addons):
+            if d not in out:
+                out.append(d)
+    return out
+
+
+def declared_deps(a: "Addon", addons: dict) -> list[str]:
+    """Dependencies listed in the add-on's manifest that are add-ons in your library."""
+    return [d.lower() for d in a.package_deps if d.lower() in addons and d.lower() != a.key]
 
 
 def conflicts_of(cfg: dict, key: str) -> list[str]:
     return list(meta(cfg, key).get("conflicts", []))
 
 
-def dependents_of(cfg: dict, key: str) -> list[str]:
-    return [k for k, m in cfg["addons"].items() if key in m.get("deps", [])]
+def dependents_of(cfg: dict, key: str, addons: dict | None = None) -> list[str]:
+    out = [k for k, m in cfg["addons"].items() if key in m.get("deps", [])]
+    if addons:
+        out += [k for k, a in addons.items() if k not in out and key in declared_deps(a, addons)]
+    return out
+
+
+# Core packages that ship with MSFS itself (streamed or built in) - never reported missing.
+CORE_PREFIXES = ("fs-", "asobo-", "microsoft-", "fs20", "fs24", "msfs-", "workingtitle-")
+
+
+def missing_deps(cfg: dict, addons: dict, present: set[str]) -> dict[str, list[tuple[str, str]]]:
+    """For every add-on in Community: dependencies that aren't there.
+    Returns key -> [(name, 'off' | 'missing')]. 'off' = in your library but not in Community;
+    'missing' = not installed anywhere (needs downloading). present = folder names (lower-case)
+    in Community and the Official folder."""
+    out: dict[str, list[tuple[str, str]]] = {}
+    for k, a in addons.items():
+        if not a.enabled:
+            continue
+        probs = []
+        names = list(meta(cfg, k).get("deps", [])) + [d.lower() for d in a.package_deps]
+        for d in dict.fromkeys(names):
+            if d == k or d.startswith(CORE_PREFIXES):
+                continue
+            if d in addons:
+                if not addons[d].enabled:
+                    probs.append((d, "off"))
+            elif d not in present:
+                probs.append((d, "missing"))
+        if probs:
+            out[k] = probs
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -561,7 +660,7 @@ def resolve(cfg: dict, addons: dict[str, Addon], want_on: set[str], want_off: se
     todo = list(final)
     while todo:                                           # dependencies of everything on, all the way down
         k = todo.pop()
-        for d in deps_of(cfg, k):
+        for d in deps_of(cfg, k, addons):
             if d in addons and d not in final and d not in switched_off:
                 final.add(d)
                 todo.append(d)
@@ -575,7 +674,7 @@ def resolve(cfg: dict, addons: dict[str, Addon], want_on: set[str], want_off: se
         while changed:
             changed = False
             for k in list(final):
-                users = [u for u in dependents_of(cfg, k) if u in addons]
+                users = [u for u in dependents_of(cfg, k, addons) if u in addons]
                 if not users or k in want_on or meta(cfg, k).get("persistent"):
                     continue
                 if not any(u in final for u in users) and any(u in current for u in users):

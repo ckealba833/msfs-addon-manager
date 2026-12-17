@@ -19,8 +19,19 @@ change and published on this repository's **Releases** page as "Latest build". T
 - **Library:** one or more add-on folders with any sub-folders you like. Every folder with a
   `manifest.json` is an add-on. Cards (with thumbnails), list (sortable columns) or gallery view;
   search, filters for on/off, type and tag, sort by name, recently added, size or type.
-- **Switch:** the switch on each add-on, **Turn All On / Off** for what's shown (a whole folder, a
-  filter, a search), **Turn Everything Off** (Always-on stay on).
+- **In Community / Not in Community:** every view is split into these two sections (fold either one);
+  rows and cards in Community are tinted green with a status pill. List view is the default and keeps
+  names readable on narrow windows (less important columns step aside).
+- **Switch:** the switch on each add-on, **Add All to Community / Remove All** for what's shown (a
+  whole folder, a filter, a search), **Turn Everything Off** (Always-on stay on).
+- **Select several:** tick boxes (or Ctrl+click, Shift+click for a range, Ctrl+A for everything
+  shown) and use the selection bar: add to / remove from Community, tags, presets, move, Always on,
+  Never enable, hide, regenerate layout.json, delete.
+- **Undo:** every switch can be undone (the Undo button in the message that appears, or Ctrl+Z).
+- **Right-click** add-ons, folders and presets for their menus.
+- **Refreshes by itself** when add-ons are added, removed or renamed in Explorer (Settings → Library).
+- **Clean Community:** takes every add-on out with one click (before a sim update or to find a
+  problem); **Restore** puts the same ones back.
 - **Always on / Never enable / Hidden** per add-on. Presets never turn Always-on add-ons off;
   Never-enable add-ons are skipped by presets and bulk switching.
 - **Save / Restore Selection:** remember what's on and go back to it later.
@@ -28,7 +39,9 @@ change and published on this repository's **Releases** page as "Latest build". T
   **Turn Off**, **Edit** (switch add-ons in or out), save what's on into it, rename, duplicate, delete.
   New add-ons in a folder that was fully on when the preset was saved join it automatically.
   **Apply Several Presets** combines presets, and combinations can be saved as lists.
-- **Dependencies:** what an add-on needs turns on with it, and turns off again when nothing that
+- **Dependencies:** libraries an add-on declares in its own manifest.json are used automatically.
+  Add-ons in Community that need a library that's off or not installed are flagged "Needs library"
+  and listed under **Missing Dependencies**. What an add-on needs turns on with it, and turns off again when nothing that
   needs it is on (Settings). Set them from either side ("needs" / "needed by"). **Conflicts:** add-ons
   to turn off when this one turns on. The Dependencies view lists them all.
 - **Tags** with colours, shown on cards and usable as a filter.
@@ -36,6 +49,8 @@ change and published on this repository's **Releases** page as "Latest build". T
   dependencies. Open folder or manifest, move to another folder (stays on), move into Community,
   regenerate `layout.json`, delete.
 - **Folders:** colour, sidebar name for library folders, new folder, delete empty folder.
+- **MSFS Livery Manager:** its `livery-manager-…` folders (and its install folders) are recognised,
+  labelled and left alone.
 - **Community Folder view:** links made here, links from other tools, broken links (remove one or
   all), real folders (**Move to Library…** moves them into your library and links them back, so they
   stay on). Counts, active size and free space in the sidebar.

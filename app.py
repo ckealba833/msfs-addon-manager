@@ -33,6 +33,8 @@ NAME_MIN = 260            # the list never squeezes an add-on's name below this
 
 # views
 ALL, ON, OFF, ALWAYS, DUPES, COMMUNITY, FIXER, DEPS = "all", "on", "off", "always", "dupes", "community", "fixer", "deps"
+MISSING = "missing"
+LM_PURPLE = (191, 90, 242)
 FOLDER, PRESET = "folder:", "preset:"
 
 IN_C, OUT_C = "In Community", "Not in Community"
@@ -147,6 +149,13 @@ class App:
         self.warned_sim = False
         self.scan_token = 0
         self.items: list = []
+        self.sel: set[str] = set()          # multi-select (add-on keys)
+        self.sel_anchor: str | None = None  # for Shift+click ranges
+        self.undo_stack: list = []          # [(label, keys in Community before)]
+        self.problems: dict = {}            # key -> [(dependency, 'off' | 'missing')]
+        self.lm_dirs: list[str] = []        # MSFS Livery Manager install folders
+        self.official_names: set[str] = set()
+        self._sig = None                    # folder fingerprint for auto-refresh
         self.pos: list = []
         self.folded_groups: set[str] = set()
 
@@ -158,6 +167,10 @@ class App:
         self.root.bind("<Escape>", self._escape)
         self.root.bind("<Control-f>", lambda e: hasattr(self, "search") and self.search.entry.focus_set())
         self.root.bind("<F5>", lambda e: self.refresh())
+        self.root.bind("<Control-z>", lambda e: self.undo())
+        self.root.bind("<Control-Z>", lambda e: self.undo())
+        self.root.bind("<Control-a>", self._select_all_key)
+        threading.Thread(target=self._watch_folders, daemon=True).start()
         threading.Thread(target=self._thumb_worker, daemon=True).start()
         self.root.after(30, self._pump)
         self.root.after(200, self.first_run)
@@ -263,6 +276,8 @@ class App:
             self.sheets[-1].close()
         elif self.pick:
             self.end_pick(False)
+        elif self.sel:
+            self.clear_selection()
 
     def save(self):
         core.save_config(self.cfg)
@@ -280,17 +295,25 @@ class App:
     def official_dir(self):
         return self.cfg.get("official_path") if self.cfg.get("official_enabled") else None
 
-    def refresh(self, after=None, keep_scroll=True):
+    def refresh(self, after=None, keep_scroll=True, quiet=False):
         """Rescan the library and Community."""
         comm = self.cfg.get("community_path")
         self.scan_token += 1
         token = self.scan_token
-        self.set_status("Scanning your add-ons…")
+        if not quiet:
+            self.set_status("Scanning your add-ons…")
 
         def work():
-            addons, folders = core.scan_library(self.roots())
-            items = core.scan_community(comm, addons, self.roots(), self.official_dir()) if comm else []
-            return addons, folders, items
+            lm = core.livery_manager_dirs()
+            addons, folders = core.scan_library(self.roots(), lm)
+            items = core.scan_community(comm, addons, self.roots(), self.official_dir(), lm) if comm else []
+            official = set()
+            for d in core.official_candidates(comm or ""):
+                try:
+                    official |= {n.lower() for n in os.listdir(d)}
+                except OSError:
+                    pass
+            return addons, folders, items, lm, official
 
         def done(r):
             if token != self.scan_token:
@@ -298,14 +321,18 @@ class App:
             if isinstance(r, Exception):
                 self.set_status(f"Scan failed: {r}")
                 return
-            self.addons, self.folders, self.community = r
+            self.addons, self.folders, self.community, self.lm_dirs, self.official_names = r
             self.by_key = {}
             for a in self.addons:              # duplicates: the one that's on wins the key
                 if a.key not in self.by_key or a.enabled:
                     self.by_key[a.key] = a
+            self.sel &= set(self.by_key)
             self._check_view()
+            self._compute_problems()
+            self._sig = self._signature()
             n_on = sum(a.enabled for a in self.addons)
-            self.status_text = after or f"{len(self.addons)} add-ons · {n_on} on"
+            if not quiet or after:
+                self.status_text = after or f"{len(self.addons)} add-ons · {n_on} in Community"
             self.rebuild(keep_scroll=keep_scroll)
             self._start_sizes()
         self.bg(work, done)
@@ -313,7 +340,33 @@ class App:
     def rescan_links(self):
         """Quick: only re-read Community (after switching add-ons)."""
         comm = self.cfg.get("community_path")
-        self.community = core.scan_community(comm, self.addons, self.roots(), self.official_dir()) if comm else []
+        self.community = core.scan_community(comm, self.addons, self.roots(), self.official_dir(),
+                                             self.lm_dirs) if comm else []
+        self._compute_problems()
+        self._sig = self._signature()
+
+    def _compute_problems(self):
+        present = {i.name.lower() for i in self.community} | self.official_names
+        self.problems = core.missing_deps(self.cfg, self.by_key, present)
+
+    def _signature(self):
+        paths = list(self.folders) + [p for p in (self.cfg.get("community_path"), self.official_dir()) if p]
+        return core.dir_signature(paths)
+
+    def _watch_folders(self):
+        """Auto-refresh: when folders change in Explorer (add-ons added, removed, renamed),
+        rescan. Checks folder timestamps every few seconds, which costs next to nothing."""
+        while True:
+            time.sleep(3)
+            try:
+                if not self.cfg.get("auto_refresh", True) or self._sig is None or self.busy:
+                    continue
+                sig = self._signature()
+                if sig != self._sig:
+                    self._sig = sig
+                    self.ui(lambda: (not self.busy) and self.refresh(keep_scroll=True, quiet=True))
+            except Exception:  # noqa: BLE001
+                pass
 
     def _check_view(self):
         v = self.view
@@ -380,11 +433,13 @@ class App:
                 continue
             if v == DUPES and not a.duplicate:
                 continue
+            if v == MISSING and a.key not in self.problems:
+                continue
             if v.startswith(FOLDER) and not core.under(a.path, v[len(FOLDER):]):
                 continue
             if preset_keys is not None and a.key not in preset_keys:
                 continue
-            if v in (ALL, ALWAYS, DUPES) or v.startswith(FOLDER) or v.startswith(PRESET):
+            if v in (ALL, ALWAYS, DUPES, MISSING) or v.startswith(FOLDER) or v.startswith(PRESET):
                 if self.state_filter == IN_C and not a.enabled or self.state_filter == OUT_C and a.enabled:
                     continue
             if self.pick and self.pick.get("only") and a.key not in self.pick["chosen"]:
@@ -431,6 +486,7 @@ class App:
         self.wall = self.wall_src.resize((int(sw * k) + 1, int(sh * k) + 1), Image.BICUBIC).crop((0, 0, W, H))
         self.wall_photo = ImageTk.PhotoImage(self.wall)
         self.c.delete("wall")
+        self.c.delete("toast")
         self.c.create_image(0, 0, anchor="nw", image=self.wall_photo, tags=("wall",))
         self.c.tag_lower("wall")
         self.gx = self.kit.s(SIDEBAR_W + 24 + 20)
@@ -471,6 +527,8 @@ class App:
             rows.append(("item", "Always On", ALWAYS, str(n_always), 0, "pin"))
         if n_dupes:
             rows.append(("item", "Same Name", DUPES, str(n_dupes), 0, "warn"))
+        if self.problems:
+            rows.append(("item", "Missing Dependencies", MISSING, str(len(self.problems)), 0, "warn"))
         if self.folders:
             rows.append(("head", "FOLDERS"))
             collapsed = set(self.cfg.get("collapsed", []))
@@ -574,8 +632,11 @@ class App:
                 _, label, view, right, depth, ic = r
                 on = view is not None and self.view == view
                 cmd = (lambda v=view: self.select_view(v)) if view else self.new_preset
+                rt = k.tag("srow")
                 Button(k, x0 + s(8), y, w - 16, 30, label, "row_on" if on else "row", align="left", radius=8,
-                       icon_name=ic, icon_size=14, font=k.font(13), right_text=right, command=cmd, tags=tags)
+                       icon_name=ic, icon_size=14, font=k.font(13), right_text=right, command=cmd, tags=tags + (rt,))
+                if view and view.startswith(PRESET):
+                    k.bind(rt, "<Button-3>", lambda e, n=view[len(PRESET):]: self.preset_menu(n, e.x, e.y, "left"))
             elif kind == "folder":
                 _, label, view, right, depth, (kids, folded, path) = r
                 ind = min(depth, 5) * 14
@@ -584,9 +645,11 @@ class App:
                     Button(k, x0 + s(8 + ind), y, 24, 30, "", "row", icon_name="chevron" if folded else "chevron_down",
                            icon_size=11, radius=7, command=lambda p=path: self.toggle_folder(p), tags=tags)
                 col = self.cfg["folder_colors"].get(path)
+                rt = k.tag("srow")
                 b = Button(k, x0 + s(34 + ind), y, w - 42 - ind, 30, label, "row_on" if on else "row", align="left",
                            radius=8, font=k.font(13, kind="semibold" if depth == 0 else "text"), right_text=right,
-                           command=lambda v=view: self.select_view(v), tags=tags)
+                           command=lambda v=view: self.select_view(v), tags=tags + (rt,))
+                k.bind(rt, "<Button-3>", lambda e, p=path: self.folder_menu(p, e.x, e.y, "left"))
                 if col and not on:
                     self.c.itemconfigure(b.text_item, fill=col)
             y += rh
@@ -627,7 +690,8 @@ class App:
         if self.pick:
             self.end_pick(False)
         self.view = view
-        self.cfg["last_view"] = view if not view.startswith(FOLDER) else ALL
+        self.sel.clear()
+        self.cfg["last_view"] = view if not view.startswith(FOLDER) and view != MISSING else ALL
         self.state_filter = "All"
         self.save()
         self.rebuild()
@@ -638,6 +702,7 @@ class App:
         if self.pick:
             return self.pick["title"]
         return {ALL: "All Add-ons", ON: IN_C, OFF: OUT_C, ALWAYS: "Always On", DUPES: "Same Name",
+                MISSING: "Missing Dependencies",
                 COMMUNITY: "Community Folder", FIXER: "Conflict Fixer", DEPS: "Dependencies"}.get(v) or (
             v[len(PRESET):] if v.startswith(PRESET) else
             (self.cfg["root_captions"].get(v[len(FOLDER):]) or os.path.basename(v[len(FOLDER):].rstrip("\\/"))))
@@ -685,6 +750,10 @@ class App:
         self.main_entries = [self.search]
         if self.pick:
             self._build_pick_bar()
+        elif self.sel and self.is_addon_view():
+            self._build_selection_bar()
+        elif self.cfg.get("clean_saved") is not None and self.is_addon_view():
+            self._build_clean_bar()
         elif self.view == COMMUNITY:
             self._build_community_bar()
         elif self.view == FIXER:
@@ -827,6 +896,11 @@ class App:
         s, k = self.kit.s, self.kit
         y = self.top_h - s(26)
         cols = self.list_columns()
+        if not self.pick:
+            shown = {a.key for a in self.items if isinstance(a, core.Addon)} if self.is_addon_view() else set()
+            allsel = bool(shown) and shown <= self.sel
+            self._checkbox(cols[0][1], y - self.kit.s(10), allsel, lambda: self.select_shown(not allsel), ("main", "chrome"),
+                           partial=bool(self.sel & shown) and not allsel)
         for title, x, _w, key in cols:
             if not title:
                 continue
@@ -840,17 +914,21 @@ class App:
         s = self.kit.s
         counts = {"All": len(self.community)}
         names = {"Linked": "managed", "Real Folders": "folder", "Broken": "broken", "Other Tools": "external",
-                 "Official": "official"}
+                 "Official": "official", "Livery Manager": "livery_manager"}
         for lbl, kind in names.items():
             counts[lbl] = sum(1 for i in self.community if i.kind == kind)
-        values = [lbl for lbl in ["All", "Linked", "Real Folders", "Other Tools", "Broken", "Official"]
-                  if lbl == "All" or counts[lbl]]
+        values = [lbl for lbl in ["All", "Linked", "Real Folders", "Livery Manager", "Other Tools", "Broken",
+                                  "Official"] if lbl == "All" or counts[lbl]]
         self._chip_row(self.gx, s(100), values, self.comm_filter if self.comm_filter in values else "All",
                        self.set_comm_filter)
         W, _ = self.size()
         xr = W - s(24)
         xr = self._bar_button(xr, "Open Folder", lambda: self.cfg.get("community_path") and
                               open_in_explorer(self.cfg["community_path"]), icon_name="folder")
+        if self.cfg.get("clean_saved") is not None:
+            xr = self._bar_button(xr, "Restore Community", self.restore_clean, "primary")
+        else:
+            xr = self._bar_button(xr, "Clean Community…", self.clean_community)
         if counts["Broken"]:
             self._bar_button(xr, f"Remove {counts['Broken']} Broken Links", self.remove_broken, "danger")
 
@@ -913,7 +991,7 @@ class App:
         v = self.view
         if v == COMMUNITY:
             kind_of = {"Linked": "managed", "Real Folders": "folder", "Broken": "broken", "Other Tools": "external",
-                       "Official": "official"}
+                       "Official": "official", "Livery Manager": "livery_manager"}
             q = self.search.get().strip().lower() if hasattr(self, "search") else ""
             self.items = [i for i in self.community
                           if (self.comm_filter == "All" or i.kind == kind_of.get(self.comm_filter))
@@ -1083,8 +1161,392 @@ class App:
         else:
             Toggle(self.kit, x, y, a.enabled, lambda v, aa=a: self.switch(aa, v), tags=tags)
 
+    # ---- checkboxes & selection
+    def _checkbox(self, x, y, checked, command, tags, partial=False, state="normal"):
+        s, k = self.kit.s, self.kit
+
+        def make():
+            im = rounded(s(20), s(20), s(6), (*ACCENT, 255) if checked or partial else (255, 255, 255, 18),
+                         (*ACCENT, 255) if checked or partial else (255, 255, 255, 150), sheen=False)
+            if checked:
+                ic = icon("check", s(14), (255, 255, 255))
+                im.alpha_composite(ic, (s(3), s(3)))
+            elif partial:
+                from PIL import ImageDraw
+                ImageDraw.Draw(im).rounded_rectangle((s(5), s(9), s(15), s(11)), radius=s(1), fill=(255, 255, 255, 255))
+            return im
+        img = k.photo(("checkbox", checked, partial), make)
+        t = k.tag("cb")
+        item = self.c.create_image(x, y, anchor="nw", image=img, tags=tags + (t,), state=state)
+        k.bind(t, "<ButtonRelease-1>", lambda e: command())
+        k.bind(t, "<Enter>", lambda e: self.c.configure(cursor="hand2"))
+        return item
+
+    def _card_checkbox(self, a, x, y, card_tag, tags):
+        """Checkbox on a card's picture: always shown once something is selected, else on hover."""
+        show = bool(self.sel) or a.key in self.sel
+        item = self._checkbox(x, y, a.key in self.sel, lambda: self.toggle_sel(a.key), tags,
+                              state="normal" if show else "hidden")
+        if not show:
+            self.kit.bind(card_tag, "<Enter>", lambda e: self.c.itemconfigure(item, state="normal"), )
+            self.kit.bind(card_tag, "<Leave>", lambda e: self.c.itemconfigure(item, state="hidden"))
+
+    def toggle_sel(self, key):
+        self.sel.symmetric_difference_update({key})
+        self.sel_anchor = key
+        self.rebuild(keep_scroll=True)
+
+    def select_range(self, key):
+        order = [a.key for a in self.items if isinstance(a, core.Addon)] if self.is_addon_view() else []
+        if self.sel_anchor in order and key in order:
+            i, j = sorted((order.index(self.sel_anchor), order.index(key)))
+            self.sel |= set(order[i:j + 1])
+            self.rebuild(keep_scroll=True)
+        else:
+            self.toggle_sel(key)
+
+    def select_shown(self, on=True):
+        shown = {a.key for a in self.items if isinstance(a, core.Addon)} if self.is_addon_view() else set()
+        if on:
+            self.sel |= shown
+        else:
+            self.sel -= shown
+        self.rebuild(keep_scroll=True)
+
+    def _select_all_key(self, e=None):
+        if self.sheets or self.pick or not self.is_addon_view():
+            return
+        try:
+            if self.root.focus_get() is self.search.entry:
+                return                         # Ctrl+A in the search box selects its text
+        except (AttributeError, KeyError, tk.TclError):
+            pass
+        self.select_shown(True)
+        return "break"
+
+    def clear_selection(self):
+        self.sel.clear()
+        self.rebuild(keep_scroll=True)
+
+    def sel_addons(self):
+        return [self.by_key[k] for k in sorted(self.sel) if k in self.by_key]
+
+    def _fit_buttons(self, room, variants):
+        """First list of (label, icon) that fits in room (unscaled px)."""
+        for btns in variants:
+            if sum((40 if not t else self._w_text(t, 44 if ic else 28)) + 8 for t, ic in btns) <= room:
+                return btns
+        return variants[-1]
+
+    def _accent_bar(self, col, text):
+        s, k = self.kit.s, self.kit
+        W, _ = self.size()
+        bw = W - s(24) - self.gx
+        img = k.photo(("bar", bw, col), lambda: rounded(bw, s(40), s(11), (*col, 46), (*col, 130)), slot="accentbar")
+        self.c.create_image(self.gx, s(96), anchor="nw", image=img, tags=("main", "chrome"))
+        t = self.c.create_text(self.gx + s(16), s(116), anchor="w", text=text, fill=TEXT,
+                               font=k.font(13, kind="semibold"), tags=("main", "chrome"))
+        return self.c.bbox(t)[2]
+
+    def _build_selection_bar(self):
+        s, k = self.kit.s, self.kit
+        n = len(self.sel)
+        tx = self._accent_bar(ACCENT, f"{n} selected")
+        W, _ = self.size()
+        room = (W - s(24) - s(6) - tx - s(20)) / k.scale
+        full = [("Add to Community", "check"), ("Remove", None), ("Tags", None), ("Presets", None), ("Move…", None),
+                ("", "more"), ("Clear", None)]
+        short = [("Add", "check"), ("Remove", None), ("Tags", None), ("Presets", None), ("Move", None), ("", "more"),
+                 ("", "close")]
+        btns = self._fit_buttons(room, [full, short])
+        xr = W - s(24) - s(6)
+        cmds = [self.sel_add, self.sel_remove, lambda: self.sel_tag_menu(xr_of["Tags"]),
+                lambda: self.sel_preset_menu(xr_of["Presets"]), self.sel_move, lambda: self.sel_more_menu(xr_of["more"]),
+                self.clear_selection]
+        names = ["Add", "Remove", "Tags", "Presets", "Move", "more", "Clear"]
+        styles = ["primary"] + ["glass"] * 6
+        xr_of = {}
+        for (t, ic), cmd, st, nm in reversed(list(zip(btns, cmds, styles, names))):
+            w = 40 if not t else self._w_text(t, 44 if ic else 28)
+            xr_of[nm] = xr
+            Button(k, xr - s(w), s(100), w, 32, t, st, icon_name=ic, icon_size=13, radius=9,
+                   font=k.font(12.5, kind="semibold"), command=cmd, tags=("main", "chrome"))
+            xr -= s(w) + s(8)
+
+    def _build_clean_bar(self):
+        s, k = self.kit.s, self.kit
+        n = len(self.cfg.get("clean_saved") or [])
+        tx = self._accent_bar(ORANGE, f"Community is cleaned  ·  {n} add-on{'s' if n != 1 else ''} waiting to go back")
+        W, _ = self.size()
+        room = (W - s(24) - s(6) - tx - s(20)) / k.scale
+        btns = self._fit_buttons(room, [[("Restore Community", None), ("Keep As Is", None)],
+                                        [("Restore", None), ("Keep", None)]])
+        xr = W - s(24) - s(6)
+        for (t, _ic), cmd, st in reversed(list(zip(btns, [self.restore_clean, self.keep_clean], ["primary", "glass"]))):
+            w = self._w_text(t, 28)
+            Button(k, xr - s(w), s(100), w, 32, t, st, radius=9, font=k.font(12.5, kind="semibold"), command=cmd,
+                   tags=("main", "chrome"))
+            xr -= s(w) + s(8)
+
+    # ---- selection actions
+    def sel_add(self):
+        keys = set(self.sel)
+        self.change(keys, set(), explicit=keys, label=None)
+
+    def sel_remove(self):
+        keys = set(self.sel)
+        self.change(set(), keys, explicit=keys)
+
+    def sel_tag_menu(self, x):
+        s = self.kit.s
+        items = self.sel_addons()
+        if not self.cfg["tags"]:
+            sheets.TagsSheet(self)
+            return
+        entries = []
+        for t in sorted(self.cfg["tags"]):
+            have = all(t in self.m(a).get("tags", []) for a in items)
+            entries.append((t, lambda tt=t, hv=have: self._sel_set_tag(tt, not hv), ("check", have)))
+        entries += [None, ("Manage Tags…", lambda: sheets.TagsSheet(self))]
+        Menu(self, x, s(136), entries, width=240, align="right")
+
+    def _sel_set_tag(self, tag, on):
+        for a in self.sel_addons():
+            tags = set(self.m(a).get("tags", []))
+            tags = tags | {tag} if on else tags - {tag}
+            core.set_meta(self.cfg, a.key, tags=sorted(tags))
+        self.save()
+        self.rebuild(keep_scroll=True)
+        self.toast(f"{'Tagged' if on else 'Untagged'} {len(self.sel)} add-ons “{tag}”.")
+
+    def sel_preset_menu(self, x):
+        s = self.kit.s
+        keys = set(self.sel)
+        entries = []
+        for p in sorted(self.cfg["presets"], key=str.lower):
+            have = keys <= set(self.cfg["presets"][p])
+            entries.append((p, lambda pp=p, hv=have: self._sel_set_preset(pp, not hv), ("check", have)))
+        if entries:
+            entries.append(None)
+        entries.append(("New Preset From Selection…", self.new_preset_from_selection))
+        Menu(self, x, s(136), entries, width=260, align="right")
+
+    def _sel_set_preset(self, preset, on):
+        cur = set(self.cfg["presets"].get(preset, []))
+        self.cfg["presets"][preset] = sorted(cur | self.sel if on else cur - self.sel)
+        self.save()
+        self.rebuild(keep_scroll=True)
+        self.toast(f"{len(self.sel)} add-ons {'added to' if on else 'removed from'} “{preset}”.")
+
+    def new_preset_from_selection(self):
+        keys = sorted(self.sel)
+
+        def go(name):
+            self.cfg["presets"][name] = keys
+            self.cfg["preset_folders"][name] = []
+            self.save()
+            self.toast(f"Preset “{name}” created with {len(keys)} add-ons.")
+            self.rebuild(keep_scroll=True)
+        sheets.PromptSheet(self, "New Preset From Selection", f"A preset with the {len(keys)} selected add-ons.",
+                           "Create", go, placeholder="e.g. Europe airports")
+
+    def sel_move(self):
+        items = self.sel_addons()
+
+        def go(dest):
+            def work():
+                errs = []
+                for a in items:
+                    if core.norm(a.folder) == core.norm(dest):
+                        continue
+                    try:
+                        core.move_addon(self.cfg, a, dest, self.cfg.get("community_path"))
+                    except OSError as e:
+                        errs.append(f"{self.caption(a)}: {e}")
+                return errs
+
+            def done(errs):
+                if isinstance(errs, Exception):
+                    errs = [str(errs)]
+                if errs:
+                    self.alert("Some add-ons couldn't be moved", "\n".join(errs))
+                self.sel.clear()
+                self.refresh(after=f"Moved {len(items) - len(errs)} add-ons.")
+            self.set_status(f"Moving {len(items)} add-ons…")
+            self.bg(work, done)
+        sheets.FolderPickSheet(self, f"Move {len(items)} add-ons to…", go)
+
+    def sel_more_menu(self, x, y=None):
+        s = self.kit.s
+        items = self.sel_addons()
+        flag = lambda f: bool(items) and all(self.m(a).get(f) for a in items)  # noqa: E731
+        Menu(self, x, y if y is not None else s(136), [
+            ("Always On", lambda: self._sel_flag("persistent", not flag("persistent")), ("check", flag("persistent"))),
+            ("Never Enable", lambda: self._sel_flag("never", not flag("never")), ("check", flag("never"))),
+            ("Hide From Library", lambda: self._sel_flag("hidden", not flag("hidden")), ("check", flag("hidden"))),
+            None,
+            ("Regenerate layout.json", self.sel_regen),
+            ("Select All Shown", lambda: self.select_shown(True)),
+            None,
+            ("Delete Add-ons…", self.sel_delete, "danger"),
+        ], width=250, align="right" if y is None else "left")
+
+    def _sel_flag(self, flag, on):
+        other = {"persistent": "never", "never": "persistent"}.get(flag)
+        for a in self.sel_addons():
+            kw = {flag: on}
+            if on and other:
+                kw[other] = False
+            core.set_meta(self.cfg, a.key, **kw)
+        self.save()
+        if flag == "persistent" and on:
+            off = {a.key for a in self.sel_addons() if not a.enabled}
+            if off:
+                self.change(off, set(), explicit=off)
+                return
+        self.rebuild(keep_scroll=True)
+
+    def sel_regen(self):
+        items = self.sel_addons()
+
+        def work():
+            for a in items:
+                core.write_layout(a.path)
+
+        def done(r):
+            if isinstance(r, Exception):
+                self.alert("Couldn't regenerate layout.json", str(r))
+            else:
+                self.toast(f"layout.json regenerated for {len(items)} add-ons.")
+        self.confirm(f"Regenerate layout.json for {len(items)} add-ons?", "Rebuilds the file list MSFS reads for "
+                     "each selected add-on.", "Regenerate", lambda: self.bg(work, done))
+
+    def sel_delete(self):
+        items = self.sel_addons()
+
+        def go():
+            def work():
+                errs = []
+                for a in items:
+                    try:
+                        core.delete_addon(self.cfg, a, self.cfg.get("community_path"))
+                        core.forget(self.cfg, a.key)
+                    except OSError as e:
+                        errs.append(f"{self.caption(a)}: {e}")
+                self.save()
+                return errs
+
+            def done(errs):
+                if isinstance(errs, Exception):
+                    errs = [str(errs)]
+                if errs:
+                    self.alert("Some add-ons couldn't be deleted", "\n".join(errs))
+                self.sel.clear()
+                self.refresh(after=f"Deleted {len(items) - len(errs)} add-ons.")
+            self.bg(work, done)
+        names = "\n".join("• " + self.caption(a) for a in items[:8]) + (f"\n…and {len(items) - 8} more"
+                                                                          if len(items) > 8 else "")
+        self._sim_guard(lambda: self.confirm(f"Delete {len(items)} add-ons?", "These add-on folders will be "
+                                             f"permanently deleted from your drive:\n{names}\n\nThis can't be undone.",
+                                             "Delete", go, danger=True))
+
+    # ---- right-click
+    def context_menu(self, a, e):
+        x, y = e.x, e.y
+        if a.key in self.sel and len(self.sel) > 1:
+            s = self.kit.s
+            Menu(self, x, y, [
+                (f"{len(self.sel)} selected", None, "header"),
+                ("Add to Community", self.sel_add),
+                ("Remove from Community", self.sel_remove),
+                None,
+                ("Tags…", lambda: self.sel_tag_menu(x + s(240))),
+                ("Presets…", lambda: self.sel_preset_menu(x + s(260))),
+                ("Move to Folder…", self.sel_move),
+                ("More…", lambda: self.sel_more_menu(x, y)),
+                None,
+                ("Clear Selection", self.clear_selection),
+            ], width=250)
+        else:
+            self.addon_menu(a, x, y, align="left")
+
+    # ---- undo + toast
+    def undo(self):
+        if self.busy or self.sheets or not self.undo_stack:
+            if not self.undo_stack:
+                self.toast("Nothing to undo.")
+            return
+        label, prev = self.undo_stack.pop()
+        cur = {a.key for a in self.addons if a.enabled}
+        plan = core.Plan(enable=sorted(k for k in prev - cur if k in self.by_key), disable=sorted(cur - prev))
+        self.change(set(), set(), plan=plan, record=False,
+                    after=lambda: self.toast("Undone - Community is back as it was before."))
+
+    def toast(self, text, undo=False):
+        s, k = self.kit.s, self.kit
+        self.c.delete("toast")
+        if getattr(self, "_toast_job", None):
+            self.root.after_cancel(self._toast_job)
+        W, H = self.size()
+        f = k.font(13, kind="semibold")
+        text = k.truncate(text, f, self.gw - s(200))
+        tw = int(f.measure(text) / k.scale)
+        w = tw + 40 + (84 if undo else 0)
+        x = self.gx + (self.gw - s(w)) // 2
+        y = H - s(74)
+        img = k.photo(("toast", w), lambda: shadow(s(w), s(48), s(24), s(20), 150, s(8))[0], slot="toast-sh")
+        pad = (img.width() - s(w)) // 2
+        self.c.create_image(x - pad, y - pad, anchor="nw", image=img, tags=("toast",))
+        body = k.photo(("toastbody", w), lambda: rounded(s(w), s(48), s(24), (44, 44, 48, 248), (255, 255, 255, 40)),
+                       slot="toast")
+        self.c.create_image(x, y, anchor="nw", image=body, tags=("toast",))
+        self.c.create_text(x + s(20), y + s(24), anchor="w", text=text, fill=TEXT, font=f, tags=("toast",))
+        if undo:
+            Button(k, x + s(w - 92), y + s(8), 78, 32, "Undo", "primary", radius=16,
+                   font=k.font(12.5, kind="semibold"), command=lambda: (self.c.delete("toast"), self.undo()),
+                   tags=("toast",))
+        self._restack()
+        self._toast_job = self.root.after(8000 if undo else 4000, lambda: self.c.delete("toast"))
+
+    # ---- Clean Community
+    def clean_community(self):
+        keys = {a.key for a in self.addons if a.enabled}
+        if not keys:
+            self.alert("Community is already clean", "None of your library add-ons are in Community.")
+            return
+
+        def go():
+            self.cfg["clean_saved"] = sorted(keys)
+            self.save()
+            self.change(set(), set(), plan=core.Plan(disable=sorted(keys)),
+                        after=lambda: self.toast(f"Community cleaned - {len(keys)} add-ons taken out.", undo=False))
+        self._sim_guard(lambda: self.confirm(
+            "Clean Community?", f"All {len(keys)} add-ons this app put in Community are taken out (Always-on ones "
+            "too), so MSFS starts clean - handy before a sim update or to track down a problem.\n\nReal folders "
+            "and MSFS Livery Manager liveries stay. Restore puts the same add-ons back.", "Clean", go))
+
+    def restore_clean(self):
+        saved = {k for k in (self.cfg.get("clean_saved") or []) if k in self.by_key}
+        cur = {a.key for a in self.addons if a.enabled}
+        self.cfg["clean_saved"] = None
+        self.save()
+        self.change(set(), set(), plan=core.Plan(enable=sorted(saved - cur)),
+                    after=lambda: self.toast(f"Community restored - {len(saved)} add-ons are back."))
+
+    def keep_clean(self):
+        self.cfg["clean_saved"] = None
+        self.save()
+        self.rebuild(keep_scroll=True)
+
+    def dep_name(self, key):
+        a = self.by_key.get(key)
+        return self.caption(a) if a else key
+
     def _hit(self, tag, a):
         self.kit.bind(tag, "<ButtonRelease-1>", lambda e: not self.pick and self.open_addon(a))
+        self.kit.bind(tag, "<Control-ButtonRelease-1>", lambda e: not self.pick and self.toggle_sel(a.key))
+        self.kit.bind(tag, "<Shift-ButtonRelease-1>", lambda e: not self.pick and self.select_range(a.key))
+        self.kit.bind(tag, "<Button-3>", lambda e: not self.pick and self.context_menu(a, e))
         self.kit.bind(tag, "<Enter>", lambda e: self.c.configure(cursor="hand2"))
         self.kit.bind(tag, "<Leave>", lambda e: self.c.configure(cursor=""))
 
@@ -1117,6 +1579,8 @@ class App:
             pills.append(("Same name", (255, 159, 10)))
         if m.get("hidden"):
             pills.append(("Hidden", (160, 160, 170)))
+        if a.key in self.problems:
+            pills.append(("Needs library", (255, 159, 10)))
         for label, col in pills:
             f = k.font(10.5, kind="semibold")
             w = int(f.measure(label) / k.scale) + 18
@@ -1163,7 +1627,9 @@ class App:
         k.bind(tag, "<Enter>", lambda e: self.c.itemconfigure(bg, image=hover))
         k.bind(tag, "<Leave>", lambda e: self.c.itemconfigure(bg, image=normal))
         self._thumb(a, x + s(12), y + s(12), cw - 24, th, tags + (hit,))
-        self._badges(a, x + s(20), y + s(20), tags + (hit,))
+        self._badges(a, x + s(52) if not self.pick else x + s(20), y + s(20), tags + (hit,))
+        if not self.pick:
+            self._card_checkbox(a, x + s(20), y + s(20), tag, tags)
         if a.enabled and not self.pick:
             dot = k.photo(("ondot",), lambda: rounded(s(12), s(12), s(6), (*GREEN, 255), (255, 255, 255, 200)))
             self.c.create_image(x + s(cw - 30), y + s(22), anchor="nw", image=dot, tags=tags + (hit,))
@@ -1216,6 +1682,8 @@ class App:
         k.bind(tag, "<Enter>", lambda e: self.c.itemconfigure(bg, image=hover))
         k.bind(tag, "<Leave>", lambda e: self.c.itemconfigure(bg, image=normal))
         self._thumb(a, x + s(8), y + s(8), cw - 16, th, tags + (hit,))
+        if not self.pick:
+            self._card_checkbox(a, x + s(14), y + s(14), tag, tags)
         nf = k.font(12.5, kind="semibold")
         self.c.create_text(x + s(10), y + s(th + 16), anchor="nw",
                            text=k.truncate(self.caption(a), nf, s(cw - 20)), fill=TEXT, font=nf, tags=tags + (hit,))
@@ -1232,7 +1700,7 @@ class App:
         columns drop out (Folder, then Version, then Type), Status shrinks to a dot, then Size goes."""
         s, k = self.kit.s, self.kit
         x = self.gx + s(14)
-        avail = (self.gw - s(14) - s(10)) / k.scale - 62           # room right of the switch (unscaled)
+        avail = (self.gw - s(14) - s(10)) / k.scale - 94           # room right of checkbox + switch (unscaled)
         cols = {"Status": 150, "Type": 96, "Version": 76, "Size": 80, "Folder": 160}
         order = ["Status", "Type", "Version", "Size", "Folder"]
         actions = 80 if not self.pick else 0
@@ -1244,8 +1712,8 @@ class App:
             else:
                 cols[col] = 30
         name_w = max(80, avail - actions - sum(cols.values()) - 10)
-        out = [("", x, 50, None), ("Name", x + s(62), name_w, "name")]
-        cx = x + s(62 + name_w + 10)
+        out = [("", x, 82, None), ("Name", x + s(94), name_w, "name")]
+        cx = x + s(94 + name_w + 10)
         keys = {"Type": "type", "Size": "size"}
         for t in order:
             if t in cols:
@@ -1262,9 +1730,18 @@ class App:
         s, k = self.kit.s, self.kit
         f = k.font(11.5, kind="semibold")
         if getattr(self, "_status_compact", False):        # narrow window: just a dot
-            col = GREEN if a.enabled else (99, 99, 106)
+            col = (ORANGE if a.key in self.problems else GREEN) if a.enabled else (99, 99, 106)
             d = k.photo(("kdot", col), lambda: rounded(s(10), s(10), s(5), (*col, 255)))
             self.c.create_image(x + s(4), cy, anchor="w", image=d, tags=tags)
+            return
+        if a.enabled and a.key in self.problems:
+            label = "Needs library"
+            w = int(f.measure(label) / k.scale) + 30
+            img = k.photo(("statpill", "warn", w), lambda: rounded(s(w), s(24), s(12), (*ORANGE, 50), (*ORANGE, 160)))
+            self.c.create_image(x, cy, anchor="w", image=img, tags=tags)
+            d = k.photo(("kdot", ORANGE), lambda: rounded(s(10), s(10), s(5), (*ORANGE, 255)))
+            self.c.create_image(x + s(9), cy, anchor="w", image=d, tags=tags)
+            self.c.create_text(x + s(24), cy, anchor="w", text=label, fill="#FFC26B", font=f, tags=tags)
             return
         if a.enabled:
             w = int(f.measure(IN_C) / k.scale) + 30
@@ -1289,9 +1766,15 @@ class App:
                                                                    tint)[0], slot="rowhover-on" if on else "rowhover")
         k.bind(tag, "<Enter>", lambda e: self.c.itemconfigure(bg, image=hover))
         k.bind(tag, "<Leave>", lambda e: self.c.itemconfigure(bg, image=normal))
+        if a.key in self.sel:
+            edge = k.photo(("seledge", w), lambda: rounded(w, s(ROW_H), s(11), (*ACCENT, 34), (*ACCENT, 230)),
+                           slot="seledge")
+            self.c.create_image(self.gx, y, anchor="nw", image=edge, tags=tags + (hit,))
         cols = self._cols
         cy = y + s(ROW_H) / 2
-        self._addon_switch(a, cols[0][1], cy - s(14), tags)
+        if not self.pick:
+            self._checkbox(cols[0][1], cy - s(10), a.key in self.sel, lambda: self.toggle_sel(a.key), tags)
+        self._addon_switch(a, cols[0][1] + s(32), cy - s(14), tags)
         name = self.caption(a)
         nf = k.font(13, kind="semibold")
         nx = cols[1][1]
@@ -1305,6 +1788,8 @@ class App:
         sub = a.creator or a.name
         marks = [t for t, on in (("Always on", self.m(a).get("persistent")), ("Never", self.m(a).get("never")),
                                  ("Same name", a.duplicate)) if on]
+        if a.key in self.problems:
+            marks.append("Needs " + ", ".join(self.dep_name(d) for d, _ in self.problems[a.key]))
         self.c.create_text(nx, cy + s(9), anchor="w", text=k.truncate("  ·  ".join([sub] + marks), k.font(11),
                                                                        s(cols[1][2])),
                            fill=TEXT3, font=k.font(11), tags=tags + (hit,))
@@ -1337,7 +1822,8 @@ class App:
         cy = y + s(ROW_H) / 2
         label, col = {"managed": ("Linked by Addon Manager", GREEN), "external": ("Link from another tool", BLUE_TEXT),
                       "broken": ("Broken link", RED), "folder": ("Real folder in Community", ORANGE),
-                      "official": ("Linked in Official folder", GREEN)}[item.kind]
+                      "official": ("Linked in Official folder", GREEN),
+                      "livery_manager": ("Managed by MSFS Livery Manager", LM_PURPLE)}[item.kind]
         dot = k.photo(("kdot", col), lambda: rounded(s(10), s(10), s(5), (*col, 255)))
         self.c.create_image(self.gx + s(18), cy, anchor="w", image=dot, tags=tags)
         name = item.title or item.name
@@ -1345,8 +1831,10 @@ class App:
         self.c.create_text(self.gx + s(38), cy - s(8), anchor="w", text=k.truncate(name, nf, self.gw * 0.45),
                            fill=TEXT, font=nf, tags=tags)
         sub = item.name if item.title else (item.ctype or "")
-        if item.target and item.kind != "managed":
+        if item.target and item.kind not in ("managed", "livery_manager"):
             sub = ("→ " + item.target) if item.kind != "broken" else f"→ {item.target} (missing)"
+        if item.kind == "livery_manager":
+            sub = item.name + "  ·  left to MSFS Livery Manager"
         self.c.create_text(self.gx + s(38), cy + s(9), anchor="w", text=k.truncate(sub, k.font(11), self.gw * 0.55),
                            fill=TEXT3, font=k.font(11), tags=tags)
         self.c.create_text(self.gx + self.gw * 0.6, cy, anchor="w", text=label, fill=rgb_hex(col), font=k.font(12),
@@ -1360,7 +1848,7 @@ class App:
             Button(k, xr - s(150), cy - s(15), 150, 30, "Move to Library…", "glass", font=font,
                    command=lambda: self.move_into_library(item), tags=tags)
         elif item.kind in ("managed", "official") and item.addon_key in self.by_key:
-            Button(k, xr - s(96), cy - s(15), 96, 30, "Turn Off", "glass", font=font,
+            Button(k, xr - s(96), cy - s(15), 96, 30, "Remove", "glass", font=font,
                    command=lambda: self.switch(self.by_key[item.addon_key], False), tags=tags)
         else:
             Button(k, xr - s(84), cy - s(15), 84, 30, "Open", "glass", font=font,
@@ -1419,6 +1907,7 @@ class App:
 
     def _restack(self):
         self.c.tag_raise("chrome")
+        self.c.tag_raise("toast")
         for sh_ in self.sheets:
             self.c.tag_raise(sh_.tag)
         self.c.tag_raise("pop")
@@ -1517,15 +2006,19 @@ class App:
             return
         self.change({a.key} if on else set(), set() if on else {a.key}, explicit={a.key}, label=self.caption(a))
 
-    def change(self, want_on, want_off, explicit=(), label=None, after=None):
-        """Turn add-ons on/off with dependencies, conflicts and 'never' worked out first."""
+    def change(self, want_on, want_off, explicit=(), label=None, after=None, plan=None, record=True):
+        """Turn add-ons on/off with dependencies, conflicts and 'never' worked out first.
+        plan: an exact plan to apply as is (undo, Clean Community). Every change can be undone."""
         comm = self.cfg.get("community_path")
         if not comm or not os.path.isdir(comm):
             self.alert("Community folder not found", "Choose your MSFS 2024 Community folder in Settings.",
                        on_close=self.open_settings)
             self.render_visible()
             return
-        plan = core.resolve(self.cfg, self.by_key, set(want_on), set(want_off), set(explicit))
+        exact = plan is not None
+        if plan is None:
+            plan = core.resolve(self.cfg, self.by_key, set(want_on), set(want_off), set(explicit))
+        before = {a.key for a in self.addons if a.enabled}
         if not plan.enable and not plan.disable:
             blocked = [k for k in want_on if k in self.by_key and self.m(k).get("never")]
             self.set_status("Set to “Never enable”." if blocked else "Nothing to change.")
@@ -1548,14 +2041,27 @@ class App:
                     self.alert("Couldn't switch add-ons", str(res))
                     res = core.Result()
                 self.rescan_links()
-                extra = [k for k in res.done_on + res.done_off if k not in set(want_on) | set(want_off)]
+                extra = [] if exact else [k for k in res.done_on + res.done_off if k not in set(want_on) | set(want_off)]
                 msg = res.message()
                 if label and len(res.done_on) + len(res.done_off) == 1:
                     msg = f"{label} turned {'on' if res.done_on else 'off'}."
+                if label and len(res.done_on) + len(res.done_off) == 1:
+                    msg = f"{label} {'added to' if res.done_on else 'removed from'} Community."
+                elif res.done_on or res.done_off:
+                    bits = []
+                    if res.done_on:
+                        bits.append(f"{len(res.done_on)} added to")
+                    if res.done_off:
+                        bits.append(f"{len(res.done_off)} removed from")
+                    msg = " and ".join(bits) + " Community."
                 if extra:
-                    msg += f" Also switched {len(extra)} linked add-on{'s' if len(extra) != 1 else ''}."
+                    msg += f" Includes {len(extra)} linked add-on{'s' if len(extra) != 1 else ''}."
                 self.set_status(msg)
                 self.rebuild(keep_scroll=True)
+                if record and (res.done_on or res.done_off):
+                    self.undo_stack = (self.undo_stack + [(msg, before)])[-25:]
+                    if not after:
+                        self.toast(msg, undo=True)
                 if res.errors:
                     self.alert("Some add-ons couldn't be switched", "\n".join("• " + e for e in res.errors))
                 if after:
@@ -1625,15 +2131,19 @@ class App:
         self.change(on, off, explicit=set() if mode != "replace" else set(),
                     after=lambda: self.set_status(f"Preset “{name}” {'applied' if mode == 'replace' else 'added' if mode == 'add' else 'turned off'}."))
 
-    def preset_menu(self, name, x):
+    def preset_menu(self, name, x, y=None, align="right"):
         s = self.kit.s
-        Menu(self, x, s(136), [
+        Menu(self, x, s(136) if y is None else y, [
+            ("Apply Preset", lambda: self.apply_preset(name, "replace")),
+            ("Add On Top", lambda: self.apply_preset(name, "add")),
+            ("Edit…", lambda: self.start_pick("preset", name)),
+            None,
             ("Save Current Selection Into It", lambda: self.update_preset(name)),
             ("Rename…", lambda: self.rename_preset(name)),
             ("Duplicate", lambda: self.duplicate_preset(name)),
             None,
             ("Delete Preset…", lambda: self.delete_preset(name), "danger"),
-        ], width=270, align="right")
+        ], width=270, align=align)
 
     def update_preset(self, name):
         n = sum(a.enabled for a in self.addons)
@@ -1760,7 +2270,10 @@ class App:
             ("Save Current Selection", self.save_memory),
             ("Restore Saved Selection", self.restore_memory),
             ("Turn Everything Off…", self.all_off),
+            ("Undo Last Change", self.undo) if self.undo_stack else ("Nothing to Undo", None),
             None,
+            ("Restore Community", self.restore_clean) if self.cfg.get("clean_saved") is not None
+            else ("Clean Community…", self.clean_community),
             ("Manage Tags…", lambda: sheets.TagsSheet(self)),
             ("Show Hidden Add-ons", self.toggle_hidden, ("check", bool(self.cfg.get("show_hidden")))),
             ("Settings…", self.open_settings),
@@ -1771,9 +2284,13 @@ class App:
         self.save()
         self.rebuild()
 
-    def addon_menu(self, a: core.Addon, x, y):
+    def addon_menu(self, a: core.Addon, x, y, align="right"):
         m = self.m(a)
         Menu(self, x, y, [
+            ("Remove from Community", lambda: self.switch(a, False)) if a.enabled
+            else ("Add to Community", lambda: self.switch(a, True)),
+            ("Deselect" if a.key in self.sel else "Select", lambda: self.toggle_sel(a.key)),
+            None,
             ("Details…", lambda: self.open_addon(a)),
             ("Open Folder", lambda: open_in_explorer(a.path)),
             ("Open manifest.json", lambda: open_in_explorer(os.path.join(a.path, "manifest.json"))),
@@ -1791,7 +2308,7 @@ class App:
             ("Move to Folder…", lambda: self.move_addon(a)),
             ("Regenerate layout.json", lambda: self.regen_layout(a)),
             ("Delete Add-on…", lambda: self.delete_addon(a), "danger"),
-        ], width=260, align="right")
+        ], width=260, align=align)
 
     def set_flag(self, a, flag):
         val = not self.m(a).get(flag)
@@ -1811,7 +2328,7 @@ class App:
         else:
             self.rebuild(keep_scroll=True)
 
-    def folder_menu(self, path, x):
+    def folder_menu(self, path, x, y=None, align="right"):
         s = self.kit.s
         is_root = any(core.norm(path) == core.norm(r) for r in self.roots())
         entries = [
@@ -1823,7 +2340,7 @@ class App:
             entries.append(("Rename in Sidebar…", lambda: self.caption_root(path)))
         entries.append(None)
         entries.append(("Delete Folder (If Empty)…", lambda: self.delete_folder(path), "danger"))
-        Menu(self, x, s(136), entries, width=270, align="right")
+        Menu(self, x, s(136) if y is None else y, entries, width=270, align=align)
 
     # ================================================== add-on actions
     def open_addon(self, a):
