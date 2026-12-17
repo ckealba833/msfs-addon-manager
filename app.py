@@ -135,7 +135,6 @@ class App(LiveryMixin):
         self.folders: list[str] = []
         self.community: list[core.CommunityItem] = []
         self.view = self.cfg.get("last_view") or ALL
-        self.state_filter = "All"
         self.type_filter = "Any"
         self.tag_filter = "Any"
         self.build_filter = "Any"
@@ -498,9 +497,6 @@ class App(LiveryMixin):
                 continue
             if preset_keys is not None and a.key not in preset_keys:
                 continue
-            if v in (ALL, ALWAYS, DUPES, MISSING, LMV) or v.startswith((FOLDER, PRESET, TYPE)):
-                if self.state_filter == IN_C and not a.enabled or self.state_filter == OUT_C and a.enabled:
-                    continue
             if self.pick and self.pick.get("only") and a.key not in self.pick["chosen"]:
                 continue
             if self.type_filter != "Any":
@@ -825,7 +821,6 @@ class App(LiveryMixin):
                 if col and not on:
                     self.c.itemconfigure(b.text_item, fill=col)
             y += rh
-        self.side_total = total
         self.c.tag_raise("pop")
 
     @staticmethod
@@ -885,7 +880,6 @@ class App(LiveryMixin):
         self.view = view
         self.sel.clear()
         self.cfg["last_view"] = view if not view.startswith(FOLDER) and view != MISSING else ALL
-        self.state_filter = "All"
         self.save()
         self.rebuild()
 
@@ -1023,7 +1017,6 @@ class App(LiveryMixin):
         y = s(100)
         v = self.view
         W, _ = self.size()
-        state_chips = False          # the sidebar and the two list sections already split In / Not in Community
         if v.startswith(PRESET):
             name = v[len(PRESET):]
             full = [("Apply Preset", "check"), ("Add On Top", None), ("Remove", None), ("Edit", None), ("", "more")]
@@ -1036,29 +1029,18 @@ class App(LiveryMixin):
 
         sort_label = SORTS[self.cfg.get("sort", "name")]
 
-        def left_w(chips, compact):
-            w = 0
-            if state_chips:
-                w += sum(max(50, self._w_text(c, 26)) for c in chips) + 8 + 10
-            w += self._w_text(self._dd_label("Type", self.type_filter, "Any", compact), 30) + 8
+        def left_w(compact):
+            w = self._w_text(self._dd_label("Type", self.type_filter, "Any", compact), 30) + 8
             w += self._w_text(self._dd_label("Built for", self.build_filter, "Any", compact), 30) + 8
             if self.cfg["tags"]:
                 w += self._w_text(self._dd_label("Tag", self.tag_filter, "Any", compact), 30) + 8
             w += self._w_text(self._dd_label("Sort", sort_label, "Name", compact), 30) + 8
             return w
         room = (W - s(24) - self.gx) / k.scale - 12
-        long_chips, short_chips = ["All", IN_C, OUT_C], ["All", "In", "Not in"]
-        for c_, b_, cp in ((long_chips, full, False), (long_chips, short, False), (short_chips, short, False),
-                           (short_chips, short, True)):
-            chips, btns, compact = c_, b_, cp
-            if left_w(c_, cp) + right_w(b_) <= room:
+        for btns, compact in ((full, False), (short, False), (short, True)):
+            if left_w(compact) + right_w(btns) <= room:
                 break
         x = self.gx
-        if state_chips:
-            to_state = {"In": IN_C, "Not in": OUT_C}
-            cur = {IN_C: "In", OUT_C: "Not in"}.get(self.state_filter, self.state_filter) \
-                if chips is short_chips else self.state_filter
-            x = self._chip_row(x, y, chips, cur, lambda c: self.set_state_filter(to_state.get(c, c)))
         x = self._dropdown(x, y, "Type", self.type_filter, ["Any"] + core.TYPE_FILTERS, self.set_type_filter,
                            compact=compact)
         x = self._dropdown(x, y, "Built for", self.build_filter, ["Any"] + list(BUILDS), self.set_build_filter,
@@ -1126,18 +1108,36 @@ class App(LiveryMixin):
             counts[lbl] = sum(1 for i in self.community if i.kind == kind)
         values = [lbl for lbl in ["All", "Linked", "Real Folders", "Livery Manager", "Other Tools", "Broken"]
                   if lbl == "All" or counts[lbl]]
-        self._chip_row(self.gx, s(100), values, self.comm_filter if self.comm_filter in values else "All",
-                       self.set_comm_filter)
+        cur = self.comm_filter if self.comm_filter in values else "All"
         W, _ = self.size()
-        xr = W - s(24)
-        xr = self._bar_button(xr, "Open Folder", lambda: self.cfg.get("community_path") and
-                              open_in_explorer(self.cfg["community_path"]), icon_name="folder")
-        if self.cfg.get("clean_saved") is not None:
-            xr = self._bar_button(xr, "Restore Community", self.restore_clean, "primary")
+        n_b = counts["Broken"]
+        restore = self.cfg.get("clean_saved") is not None
+        open_cmd = lambda: self.cfg.get("community_path") and open_in_explorer(self.cfg["community_path"])  # noqa: E731
+        # (full label, short label, style, icon, command), right to left
+        acts = [("Open Folder", "", "glass", "folder", open_cmd),
+                ("Restore Community", "Restore", "primary", None, self.restore_clean) if restore
+                else ("Clean Community…", "Clean…", "glass", None, self.clean_community)]
+        if n_b:
+            acts.append((f"Remove {n_b} Broken Link{'s' if n_b != 1 else ''}", f"Remove {n_b} Broken", "danger", None,
+                         self.remove_broken))
+
+        def right_w(short):
+            return sum((40 if short and not sh and ic else self._w_text(sh if short else full, 44 if ic else 28)) + 8
+                       for full, sh, _st, ic, _c in acts)
+        chips_w = sum(max(50, self._w_text(v, 26)) for v in values) + 18
+        room = (W - s(24) - self.gx) / self.kit.scale - 16
+        dd_w = self._w_text(self._dd_label("Show", cur, "All", False), 30)
+        for chips, short in ((True, False), (False, False), (True, True), (False, True)):
+            if (chips_w if chips else dd_w) + right_w(short) <= room:
+                break
+        if chips:
+            self._chip_row(self.gx, s(100), values, cur, self.set_comm_filter)
         else:
-            xr = self._bar_button(xr, "Clean Community…", self.clean_community)
-        if counts["Broken"]:
-            self._bar_button(xr, f"Remove {counts['Broken']} Broken Links", self.remove_broken, "danger")
+            self._dropdown(self.gx, s(100), "Show", cur, values, self.set_comm_filter, default="All")
+        xr = W - s(24)
+        for full, sh, st, ic, cmd in acts:
+            text = sh if short else full
+            xr = self._bar_button(xr, text, cmd, st, icon_name=ic, width=40 if not text else None)
 
     def _build_fixer_bar(self):
         s = self.kit.s
@@ -1152,10 +1152,6 @@ class App(LiveryMixin):
         self._bar_button(xr, "Scanning…" if f["busy"] else "Scan Add-ons", self.fixer_scan, icon_name="search")
 
     # ---- filter setters
-    def set_state_filter(self, v):
-        self.state_filter = v
-        self.rebuild()
-
     def set_type_filter(self, v):
         self.type_filter = v
         self.rebuild()
@@ -1269,7 +1265,7 @@ class App(LiveryMixin):
         # Positions: add-on views are split into "In Community" and "Not in Community" sections
         # (each can be folded), so what's loaded and what isn't is never mixed together.
         groups = [(None, self.items)]
-        if self.is_addon_view() and not self.pick and self.state_filter == "All" and self.view not in (ON, OFF):
+        if self.is_addon_view() and not self.pick and self.view not in (ON, OFF):
             on = [a for a in self.items if a.enabled]
             off = [a for a in self.items if not a.enabled]
             groups = [(("hdr", IN_C, len(on)), on), (("hdr", OUT_C, len(off)), off)]
@@ -1986,41 +1982,10 @@ class App(LiveryMixin):
         keys = {"Type": "type", "Size": "size"}
         for t in order:
             if t in cols:
-                out.append(("" if t == "Status" and cols[t] < 60 else t, cx, cols[t], keys.get(t)))
-                if t == "Status":
-                    self._status_compact = cols[t] < 60
+                out.append((t, cx, cols[t], keys.get(t)))
                 cx += s(cols[t])
-        if "Status" not in cols:
-            self._status_compact = True
         out.append(("", cx, actions, None))
         return out
-
-    def _status_pill(self, a, x, cy, tags):
-        s, k = self.kit.s, self.kit
-        f = k.font(11.5, kind="semibold")
-        if getattr(self, "_status_compact", False):        # narrow window: just a dot
-            col = (ORANGE if a.key in self.problems else GREEN) if a.enabled else (99, 99, 106)
-            d = k.photo(("kdot", col), lambda: rounded(s(10), s(10), s(5), (*col, 255)))
-            self.c.create_image(x + s(4), cy, anchor="w", image=d, tags=tags)
-            return
-        if a.enabled and a.key in self.problems:
-            label = "Needs library"
-            w = int(f.measure(label) / k.scale) + 30
-            img = k.photo(("statpill", "warn", w), lambda: rounded(s(w), s(24), s(12), (*ORANGE, 50), (*ORANGE, 160)))
-            self.c.create_image(x, cy, anchor="w", image=img, tags=tags)
-            d = k.photo(("kdot", ORANGE), lambda: rounded(s(10), s(10), s(5), (*ORANGE, 255)))
-            self.c.create_image(x + s(9), cy, anchor="w", image=d, tags=tags)
-            self.c.create_text(x + s(24), cy, anchor="w", text=label, fill="#FFC26B", font=f, tags=tags)
-            return
-        if a.enabled:
-            w = int(f.measure(IN_C) / k.scale) + 30
-            img = k.photo(("statpill", True, w), lambda: rounded(s(w), s(24), s(12), (*GREEN, 50), (*GREEN, 150)))
-            self.c.create_image(x, cy, anchor="w", image=img, tags=tags)
-            d = k.photo(("kdot", GREEN), lambda: rounded(s(10), s(10), s(5), (*GREEN, 255)))
-            self.c.create_image(x + s(9), cy, anchor="w", image=d, tags=tags)
-            self.c.create_text(x + s(24), cy, anchor="w", text=IN_C, fill="#7CE495", font=f, tags=tags)
-        else:
-            self.c.create_text(x + s(2), cy, anchor="w", text=OUT_C, fill=TEXT3, font=k.font(11.5), tags=tags)
 
     def _row(self, a, x, y):
         s, k = self.kit.s, self.kit
@@ -2066,8 +2031,6 @@ class App(LiveryMixin):
         vals = {"Type": a.ctype, "Version": a.version, "Size": core.human_size(self.size_of(a)),
                 "Folder": self.folder_label(a), "Built for": f"MSFS {a.build}"}
         for t, cx, cw, _key in cols[2:]:
-            if (t == "Status" or (not t and cw == 30)) and not self.pick:
-                self._status_pill(a, cx, cy, tags + (hit,))
             if t in vals:
                 self.c.create_text(cx, cy, anchor="w", text=k.truncate(vals[t], k.font(12), s(cw - 10)),
                                    fill=TEXT2, font=k.font(12), tags=tags + (hit,))
@@ -2512,7 +2475,6 @@ class App(LiveryMixin):
         self.pick = {"kind": kind, "target": target, "chosen": chosen, "title": title, "hint": hint,
                      "only": False, "return_view": self.view}
         self.view = ALL
-        self.state_filter = "All"
         self.rebuild()
 
     def _pick_toggle(self, key, v):
@@ -3167,10 +3129,10 @@ class App(LiveryMixin):
     def first_run(self):
         threading.Thread(target=lcore.cleanup_stale_temp, daemon=True).start()
         if core.import_livery_settings(self.cfg):
-            self.save()
             self.root.after(1500, lambda: self.toast("Your MSFS Livery Manager settings were brought over."))
-        else:
-            self.save()
+        self.save()
+        # settings are in, so the old app's own AppData folder goes (its contents move into ours)
+        threading.Thread(target=core.retire_livery_app_folders, daemon=True).start()
         self.layout()
         if not self.cfg.get("community_path"):
             path, found = core.detect_community("")

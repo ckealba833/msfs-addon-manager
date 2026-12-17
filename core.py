@@ -25,7 +25,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 APP_NAME = "MSFS Addon Manager"
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.2.2"
 APP_AUTHOR = "Ridgeback"
 
 IS_WINDOWS = os.name == "nt"
@@ -350,6 +350,33 @@ def import_livery_settings(cfg: dict) -> bool:
     if not cfg.get("community_path") and old.get("community_path"):
         cfg["community_path"], cfg["sim_version"] = old["community_path"], old.get("sim_version", "")
     return True
+
+
+def retire_livery_app_folders() -> list[str]:
+    """MSFS Livery Manager is part of this app now, so its settings folder (and PMDG Livery Manager's) in
+    AppData goes: whatever is left in it is moved into this app's folder under 'Imported from …', then
+    the old folder is removed. Nothing is deleted. Returns the folders that were tidied away."""
+    import livery_core  # noqa: PLC0415
+    base = os.environ.get("APPDATA") or os.path.expanduser("~/.config")
+    done = []
+    for name in (livery_core.APP_NAME, *livery_core.OLD_APP_NAMES):
+        old = os.path.join(base, name)
+        if not os.path.isdir(old) or os.path.normcase(old) == os.path.normcase(app_data_dir()):
+            continue
+        try:
+            if os.listdir(old):
+                dest = os.path.join(app_data_dir(), f"Imported from {name}")
+                n = 2
+                while os.path.exists(dest):
+                    dest = os.path.join(app_data_dir(), f"Imported from {name} ({n})")
+                    n += 1
+                shutil.move(old, dest)
+            else:
+                os.rmdir(old)
+            done.append(name)
+        except OSError:
+            pass          # in use (the old app still open?) - tried again next start
+    return done
 
 
 def livery_install_dirs(cfg: dict) -> list[str]:
@@ -921,20 +948,6 @@ def rename_link(cfg: dict, a: Addon, new_name: str, community: str) -> None:
         create_link(target, a.path, cfg.get("link_type", "junction"))
         a.link_name = new_name
     set_meta(cfg, a.key, link_name=new_name if new_name != a.name else "")
-
-
-def rekey(cfg: dict, old: str, new: str) -> None:
-    """An add-on's folder name changed: carry its settings, presets and dependencies along."""
-    if old == new:
-        return
-    if old in cfg["addons"]:
-        cfg["addons"][new] = cfg["addons"].pop(old)
-    for p, keys in cfg["presets"].items():
-        cfg["presets"][p] = [new if k == old else k for k in keys]
-    for m in cfg["addons"].values():
-        for f in ("deps", "conflicts"):
-            if old in m.get(f, []):
-                m[f] = [new if k == old else k for k in m[f]]
 
 
 def forget(cfg: dict, key: str) -> None:

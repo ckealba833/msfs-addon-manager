@@ -20,6 +20,10 @@ change and published on this repository's **Releases** page as "Latest build". T
 
 ### Liveries (formerly MSFS Livery Manager)
 
+Everything lives in one AppData folder, `%APPDATA%\MSFS Addon Manager`. On first start the old
+MSFS Livery Manager settings are brought over; whatever was left in its own AppData folder is moved into
+`MSFS Addon Manager\Imported from MSFS Livery Manager` (nothing is deleted).
+
 Everything MSFS Livery Manager did is built in - same engine (`livery_core.py`), same folders
 (`livery-manager-<developer>-<aircraft>`), so liveries installed with it stay where they are. On first start
 its settings (install folders, aircraft folder fixes) are taken over automatically.

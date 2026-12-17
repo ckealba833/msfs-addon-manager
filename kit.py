@@ -436,6 +436,13 @@ class Button:
         icol = tuple(int(tcol[i:i + 2], 16) for i in (1, 3, 5))
         ic = kit.photo(("ico", icon_name, icon_size, icol), lambda: icon(icon_name, s(icon_size), icol)) \
             if icon_name else None
+        if text:
+            # never let a label run past the button (or into its count on the right)
+            room = s(w) - s(24) - (s(icon_size) + s(7) if ic else 0)
+            if right_text:
+                room -= kit.font(12).measure(str(right_text)) + s(10)
+            if font.measure(text) > room:
+                text = kit.truncate(text, font, max(room, s(20)))
         tw = font.measure(text) if text else 0
         gap = s(7) if (ic and text) else 0
         iw = s(icon_size) if ic else 0

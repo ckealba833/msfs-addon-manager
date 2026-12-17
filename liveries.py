@@ -24,7 +24,7 @@ except Exception:  # noqa: BLE001
 
 LIV = "liv:"            # views: "liv:All", "liv:dev:PMDG", "liv:PMDG 737-800"
 LDEV = "dev:"
-LIV_CARD_MIN, LIV_EXTRA, LIV_GAP = 260, 168, 18
+LIV_CARD_MIN, LIV_EXTRA, LIV_GAP = 284, 168, 18   # 284: Folder + Hide + Delete always fit
 LIV_ROW_H = 56                     # list view row height (unscaled)
 LIV_NAME_MIN = 220                 # the name column never gets narrower than this
 
@@ -222,42 +222,75 @@ class LiveryMixin:
 
     # ================================================== toolbar row
     def _build_livery_bar(self):
+        """Filters on the left, actions on the right. Measured first, then made smaller step by step
+        (variant chips become a dropdown, then shorter labels, then icon buttons) so nothing ever overlaps."""
         s, k = self.kit.s, self.kit
         W, _ = self.size()
         sel = self.liv_sel()
-        T = ("main", "chrome")
-        font = k.font(12.5, kind="semibold")
-        x = self.gx
         y = s(100)
+        # ---- right: actions
+        keys = self.liv_packages()
+        link = bool(keys & set(self.cfg.get("liveries_unlinked", [])))
+        link_cmd = self.toggle_liveries_linked
+        acts = []          # (full, short, icon, style, command)
+        if keys:
+            acts.append(("Link to Community" if link else "Unlink From Community", "Link" if link else "Unlink",
+                         "link" if link else "link_off", "glass", link_cmd))
+        acts.append(("Organise…", "Organise…", "layers", "glass", lambda: self.offer_organise()))
+        acts.append(("Install Liveries", "Install", "plus", "primary", lambda: self.open_installer()))
+
+        def right_w(mode):
+            if mode == "icons":
+                return sum(40 + 8 for _ in acts[:-1]) + self._w_text(acts[-1][1], 44)
+            return sum(self._w_text(a[0 if mode == "full" else 1], 44) + 8 for a in acts)
+
+        # ---- left: filters
+        filters = []       # (title, current, options, attr)
+        variants = []
         if has_filters(sel):
             ac = lcore.AIRCRAFT[sel]
-            variants = lcore.variants_of(sel)
-            if len(variants) > 1:
-                x = self._chip_row(x, y, ["All"] + variants, self.liv_variant, lambda v: self._liv_set("liv_variant", v))
-            drops = []
+            variants = lcore.variants_of(sel) if len(lcore.variants_of(sel)) > 1 else []
             if ac.get("engines"):
-                drops.append(("Engines", self.liv_engine, ["Any"] + lcore.engine_options(sel), "liv_engine"))
+                filters.append(("Engines", self.liv_engine, ["Any"] + lcore.engine_options(sel), "liv_engine"))
             if ac.get("winglets"):
-                drops.append((winglet_title(sel), self.liv_winglet, ["Any"] + lcore.winglet_options(sel), "liv_winglet"))
-            for title, cur, opts, attr in drops:
-                x = self._dropdown(x, y, title, cur, opts, lambda v, a=attr: self._liv_set(a, v))
+                filters.append((winglet_title(sel), self.liv_winglet, ["Any"] + lcore.winglet_options(sel),
+                                "liv_winglet"))
+
+        def left_w(chips, compact):
+            w = 0
+            if variants:
+                if chips:
+                    w += sum(max(50, self._w_text(v, 26)) for v in ["All"] + variants) + 8 + 10
+                else:
+                    w += self._w_text(self._dd_label("Variant", self.liv_variant, "All", compact), 30) + 8
+            for title, cur, _o, _a in filters:
+                w += self._w_text(self._dd_label(title, cur, "Any", compact), 30) + 8
+            return w
+
+        room = (W - s(24) - self.gx) / k.scale - 16
+        tries = [(True, False, "full"), (False, False, "full"), (False, True, "full"), (False, True, "short"),
+                 (False, True, "icons")]
+        for chips, compact, mode in tries:
+            if left_w(chips, compact) + right_w(mode) <= room:
+                break
+        x = self.gx
+        if variants:
+            if chips:
+                x = self._chip_row(x, y, ["All"] + variants, self.liv_variant, lambda v: self._liv_set("liv_variant", v))
+            else:
+                x = self._dropdown(x, y, "Variant", self.liv_variant, ["All"] + variants,
+                                   lambda v: self._liv_set("liv_variant", v), default="All", compact=compact)
+        for title, cur, opts, attr in filters:
+            x = self._dropdown(x, y, title, cur, opts, lambda v, a=attr: self._liv_set(a, v), compact=compact)
         xr = W - s(24)
-        w = int(font.measure("Install Liveries") / k.scale) + 44
-        Button(k, xr - s(w), y, w, 32, "Install Liveries", "primary", icon_name="plus", icon_size=13, radius=9,
-               font=font, command=lambda: self.open_installer(), tags=T)
-        xr -= s(w) + s(8)
-        w2 = int(font.measure("Organise…") / k.scale) + 28
-        Button(k, xr - s(w2), y, w2, 32, "Organise…", "glass", radius=9, font=font,
-               command=lambda: self.offer_organise(), tags=T)
-        xr -= s(w2) + s(8)
-        keys = self.liv_packages()
-        if keys:
-            unl = set(self.cfg.get("liveries_unlinked", []))
-            link = bool(keys & unl)
-            label = "Link to Community" if link else "Unlink From Community"
-            w3 = int(font.measure(label) / k.scale) + 46
-            Button(k, xr - s(w3), y, w3, 32, label, "glass", icon_name="link" if link else "link_off", icon_size=13,
-                   radius=9, font=font, command=self.toggle_liveries_linked, tags=T)
+        for i, (full, short, ic, st, cmd) in enumerate(reversed(acts)):
+            last = i == 0
+            if mode == "icons" and not last:
+                xr = self._bar_button(xr, "", cmd, st, icon_name=ic, width=40)
+            else:
+                text = full if mode == "full" else short
+                xr = self._bar_button(xr, text, cmd, st, icon_name=ic if (st == "primary" or ic.startswith("link"))
+                                      else None)
 
     # ================================================== cards
     def _liv_geometry(self):

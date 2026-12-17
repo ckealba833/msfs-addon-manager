@@ -323,10 +323,10 @@ def is_own_package_name(name: str) -> bool:
 # --------------------------------------------------------------------------
 
 def app_data_dir() -> str:
+    """The retired standalone app's settings folder. Only ever read (once, to bring its settings into
+    MSFS Addon Manager) - never created."""
     base = os.environ.get("APPDATA") or os.path.expanduser("~/.config")
-    d = os.path.join(base, APP_NAME)
-    os.makedirs(d, exist_ok=True)
-    return d
+    return os.path.join(base, APP_NAME)
 
 
 def config_path() -> str:
@@ -399,16 +399,6 @@ def extra_install_roots(cfg: dict) -> list[str]:
         if p and os.path.normcase(os.path.normpath(p)) != comm and p not in out and os.path.isdir(p):
             out.append(p)
     return out
-
-
-def save_config(cfg: dict) -> None:
-    try:
-        tmp = config_path() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=2)
-        os.replace(tmp, config_path())
-    except OSError:
-        pass
 
 
 def lp(path: str) -> str:
