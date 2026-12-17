@@ -31,6 +31,8 @@ SIDEBAR_W = 252
 CARD_MIN, CARD_EXTRA, CARD_GAP = 250, 152, 18     # cards stretch to fill the row
 TILE_MIN, TILE_GAP = 184, 14
 ROW_H = 44
+INSP_W = 320          # details panel on the right (unscaled)
+INSP_MIN_LIST = 560   # the panel only opens when the list keeps at least this much room
 NAME_MIN = 240            # the list never squeezes an add-on's name below this
 
 # views
@@ -158,6 +160,9 @@ class App(LiveryMixin):
         self.scan_token = 0
         self.items: list = []
         self.sel: set[str] = set()          # multi-select (add-on keys)
+        self.inspect_key: str | None = None # add-on shown in the details panel
+        self.cursor_key: str | None = None  # keyboard position in the list
+        self.flash: set[str] = set()        # add-ons just switched (highlighted for a moment)
         self.sel_anchor: str | None = None  # for Shift+click ranges
         self.undo_stack: list = []          # [(label, keys in Community before)]
         self.problems: dict = {}            # key -> [(dependency, 'off' | 'missing')]
@@ -176,6 +181,12 @@ class App(LiveryMixin):
         self.root.bind("<Control-f>", lambda e: hasattr(self, "search") and self.search.entry.focus_set())
         self.root.bind("<F5>", lambda e: self.refresh(full=True))
         self.root.bind("<Control-z>", lambda e: self.undo())
+        self.root.bind("<Up>", lambda e: self._key_move(-1))
+        self.root.bind("<Down>", lambda e: self._key_move(1))
+        self.root.bind("<space>", self._key_space)
+        self.root.bind("<Return>", self._key_enter)
+        self.root.bind("<Control-f>", self._key_find)
+        self.root.bind("<Control-F>", self._key_find)
         self.root.bind("<Control-Z>", lambda e: self.undo())
         self.root.bind("<Control-a>", self._select_all_key)
         threading.Thread(target=self._watch_folders, daemon=True).start()
@@ -286,6 +297,10 @@ class App(LiveryMixin):
             self.sheets[-1].close()
         elif self.pick:
             self.end_pick(False)
+        elif isinstance(self.root.focus_get(), tk.Entry):
+            self.c.focus_set()
+        elif self.insp:
+            self.close_inspector()
         elif self.sel:
             self.clear_selection()
 
@@ -358,10 +373,9 @@ class App(LiveryMixin):
             self._check_view()
             self._compute_problems()
             self._sig = self._signature()
-            n_on = sum(a.enabled for a in self.addons)
             text = after if isinstance(after, str) else None
             if not quiet or text:
-                self.status_text = text or f"{len(self.addons)} add-ons · {n_on} in Community"
+                self.status_text = text or f"{len(self.addons)} add-ons in your library"
             self._liv_after_scan()
             self.rebuild(keep_scroll=keep_scroll)
             self._start_sizes()
@@ -554,9 +568,15 @@ class App(LiveryMixin):
         self.top_h = self.kit.s(150 if self.view != DEPS else 104)
         if self.is_addon_view() and self.cfg.get("view") == "list":
             self.top_h += self.kit.s(30)
+        W, _ = self.size()
+        full = W - self.gx - self.kit.s(24)
+        self.insp = self._inspected(full)
+        self.gw = full - self.kit.s(INSP_W + 16) if self.insp else full
         self._build_sidebar()
         self._build_toolbar()
         self.render_content(keep_scroll=keep_scroll)
+        if self.insp:
+            self._build_inspector(self.insp)
         self._hide_main_entries(bool(self.sheets))
 
     # ================================================== sidebar
@@ -588,7 +608,7 @@ class App(LiveryMixin):
             for t in core.TYPE_FILTERS:
                 if t in by_type and t != "Livery":          # livery packs are listed under LIVERIES
                     n_on = sum(a.enabled for a in by_type[t])
-                    rows.append(("item", t, TYPE + t, f"{n_on}/{len(by_type[t])}", 0, TYPE_ICONS[t]))
+                    rows.append(("item", t, TYPE + t, (n_on, len(by_type[t])), 0, TYPE_ICONS[t]))
         if not by_types:
             rows += self._folder_rows()
         if self.cfg.get("community_path"):
@@ -596,7 +616,7 @@ class App(LiveryMixin):
             packs = by_type.get("Livery", [])
             if packs:   # livery packs from elsewhere (not installed by the app) - switched like add-ons
                 liv_rows.insert(2, ("item", "Livery Packs", TYPE + "Livery",
-                                    f"{sum(a.enabled for a in packs)}/{len(packs)}", 0, "box"))
+                                    (sum(a.enabled for a in packs), len(packs)), 0, "box"))
             rows += liv_rows
         rows.append(("head", "PRESETS"))
         for p in sorted(self.cfg["presets"], key=str.lower):
@@ -657,7 +677,7 @@ class App(LiveryMixin):
                         if self.is_lm_root(f) else os.path.basename(f.rstrip("\\/")) or f)
                 else:
                     label = os.path.basename(f)
-                rows.append(("folder", label, FOLDER + f, f"{on}/{tot}" if tot else "", depth,
+                rows.append(("folder", label, FOLDER + f, (on, tot) if tot else "", depth,
                              (has_kids, f in collapsed, f)))
         return rows
 
@@ -767,21 +787,27 @@ class App(LiveryMixin):
                 cmd = (lambda v=view: self.select_view(v)) if view else self.new_preset
                 rt = k.tag("srow")
                 Button(k, x0 + s(8), y, w - 16, 30, label, "row_on" if on else "row", align="left", radius=8,
-                       icon_name=ic, icon_size=14, font=k.font(13), right_text=right, command=cmd, tags=tags + (rt,))
+                       icon_name=ic, icon_size=14, font=k.font(13), right_text=self._count(right), command=cmd,
+                       tags=tags + (rt,))
+                self._on_count(right, x0 + s(w - 8), y, on, tags + (rt,))
                 if view and view.startswith(PRESET):
                     k.bind(rt, "<Button-3>", lambda e, n=view[len(PRESET):]: self.preset_menu(n, e.x, e.y, "left"))
             elif kind == "livdev":
                 _, label, view, right, depth, (dev, folded) = r
                 Button(k, x0 + s(8), y, 24, 30, "", "row", icon_name="chevron" if folded else "chevron_down",
                        icon_size=11, radius=7, command=lambda d=dev: self.toggle_livery_dev(d), tags=tags)
-                Button(k, x0 + s(34), y, w - 42, 30, label, "row_on" if self.view == view else "row", align="left",
-                       radius=8, font=k.font(13, kind="semibold"), right_text=right,
-                       command=lambda v=view: self.select_view(v), tags=tags)
+                b = Button(k, x0 + s(34), y, w - 42, 30, label, "row_on" if self.view == view else "row",
+                           align="left", radius=8, font=k.font(13, kind="semibold"), right_text=right,
+                           command=lambda v=view: self.select_view(v), tags=tags)
+                if not right and self.view != view:      # no liveries for this developer yet
+                    self.c.itemconfigure(b.text_item, fill=TEXT3)
             elif kind == "livac":
                 _, label, view, right, depth, _x = r
-                Button(k, x0 + s(48), y, w - 56, 30, label, "row_on" if self.view == view else "row", align="left",
-                       radius=8, font=k.font(13), right_text=right, command=lambda v=view: self.select_view(v),
-                       tags=tags)
+                b = Button(k, x0 + s(48), y, w - 56, 30, label, "row_on" if self.view == view else "row",
+                           align="left", radius=8, font=k.font(13), right_text=right,
+                           command=lambda v=view: self.select_view(v), tags=tags)
+                if not right and self.view != view:      # installed, but no liveries yet
+                    self.c.itemconfigure(b.text_item, fill=TEXT3)
             elif kind == "folder":
                 _, label, view, right, depth, (kids, folded, path) = r
                 ind = min(depth, 5) * 14
@@ -792,14 +818,34 @@ class App(LiveryMixin):
                 col = self.cfg["folder_colors"].get(path)
                 rt = k.tag("srow")
                 b = Button(k, x0 + s(34 + ind), y, w - 42 - ind, 30, label, "row_on" if on else "row", align="left",
-                           radius=8, font=k.font(13, kind="semibold" if depth == 0 else "text"), right_text=right,
-                           command=lambda v=view: self.select_view(v), tags=tags + (rt,))
+                           radius=8, font=k.font(13, kind="semibold" if depth == 0 else "text"),
+                           right_text=self._count(right), command=lambda v=view: self.select_view(v), tags=tags + (rt,))
+                self._on_count(right, x0 + s(w - 8), y, on, tags + (rt,))
                 k.bind(rt, "<Button-3>", lambda e, p=path: self.folder_menu(p, e.x, e.y, "left"))
                 if col and not on:
                     self.c.itemconfigure(b.text_item, fill=col)
             y += rh
         self.side_total = total
         self.c.tag_raise("pop")
+
+    @staticmethod
+    def _count(right):
+        """Sidebar count: (in Community, total) shows the total; the in-Community part is drawn green beside it."""
+        return str(right[1]) if isinstance(right, tuple) else right
+
+    def _on_count(self, right, x_right, y, selected, tags):
+        if not (isinstance(right, tuple) and right[0]):
+            return
+        s, k = self.kit.s, self.kit
+        f = k.font(12)
+        x = x_right - s(12) - f.measure(str(right[1])) - s(10)
+        col = "#FFFFFF" if selected else "#7CE495"
+        self.c.create_text(x, y + s(15), anchor="e", text=str(right[0]), fill=col, font=k.font(12, kind="semibold"),
+                           tags=tags)
+        tw = k.font(12, kind="semibold").measure(str(right[0]))
+        dot = k.photo(("cdot", selected), lambda: rounded(s(6), s(6), s(3), (255, 255, 255, 255) if selected
+                                                          else (*GREEN, 255)))
+        self.c.create_image(x - tw - s(5), y + s(15), anchor="e", image=dot, tags=tags)
 
     def _update_stats(self):
         try:
@@ -867,7 +913,8 @@ class App(LiveryMixin):
         self.strip_photo = ImageTk.PhotoImage(strip)
         T = ("main", "chrome")
         self.c.create_image(x0, 0, anchor="nw", image=self.strip_photo, tags=T)
-        self.c.create_line(x0, self.top_h - 1, W, self.top_h - 1, fill="#333337", tags=T)
+        line_end = self.gx + self.gw + s(8) if getattr(self, "insp", None) else W   # stops at the details panel
+        self.c.create_line(x0, self.top_h - 1, line_end, self.top_h - 1, fill="#333337", tags=T)
         self.count_item = self.c.create_text(self.gx, s(66), anchor="nw", text="", fill=TEXT2, font=k.font(13),
                                              tags=T)
         bx = W - s(24) - s(170)
@@ -976,15 +1023,13 @@ class App(LiveryMixin):
         y = s(100)
         v = self.view
         W, _ = self.size()
-        state_chips = v in (ALL, ALWAYS, DUPES, MISSING, LMV) or v.startswith((FOLDER, PRESET, TYPE))
+        state_chips = False          # the sidebar and the two list sections already split In / Not in Community
         if v.startswith(PRESET):
             name = v[len(PRESET):]
             full = [("Apply Preset", "check"), ("Add On Top", None), ("Remove", None), ("Edit", None), ("", "more")]
             short = [("Apply", "check"), ("Add", None), ("Remove", None), ("Edit", None), ("", "more")]
         else:
-            more = [("", "more")] if v.startswith(FOLDER) else []
-            full = [("Add All to Community", None), ("Remove All", None)] + more
-            short = [("Add All", None), ("Remove All", None)] + more
+            full = short = [("", "more")]     # Add All / Remove All live in this menu
 
         def right_w(btns):
             return sum((40 if not t else self._w_text(t, 44 if ic else 28)) + 8 for t, ic in btns)
@@ -1029,12 +1074,8 @@ class App(LiveryMixin):
                     lambda: self.preset_menu(name, W - s(24))]
             styles = ["primary", "glass", "glass", "glass", "glass"]
         else:
-            cmds = [lambda: self.bulk(True), lambda: self.bulk(False)]
-            styles = ["glass", "glass"]
-            if v.startswith(FOLDER):
-                path = v[len(FOLDER):]
-                cmds.append(lambda: self.folder_menu(path, W - s(24)))
-                styles.append("glass")
+            cmds = [lambda: self.view_menu(W - s(24))]
+            styles = ["glass"]
         for (t, ic), cmd, st in reversed(list(zip(btns, cmds, styles))):
             xr = self._bar_button(xr, t, cmd, st, icon_name=ic, width=40 if not t else None)
 
@@ -1752,12 +1793,24 @@ class App(LiveryMixin):
         return self.caption(a) if a else key
 
     def _hit(self, tag, a):
-        self.kit.bind(tag, "<ButtonRelease-1>", lambda e: not self.pick and self.open_addon(a))
+        self.kit.bind(tag, "<ButtonRelease-1>", lambda e: not self.pick and self.inspect(a))
         self.kit.bind(tag, "<Control-ButtonRelease-1>", lambda e: not self.pick and self.toggle_sel(a.key))
         self.kit.bind(tag, "<Shift-ButtonRelease-1>", lambda e: not self.pick and self.select_range(a.key))
         self.kit.bind(tag, "<Button-3>", lambda e: not self.pick and self.context_menu(a, e))
         self.kit.bind(tag, "<Enter>", lambda e: self.c.configure(cursor="hand2"))
         self.kit.bind(tag, "<Leave>", lambda e: self.c.configure(cursor=""))
+
+    def _marks(self, a, x, y, w, h, r, tags):
+        """Overlays drawn on a row / card (sizes in real pixels): a brief green or grey glow right after it was
+        switched, and a white ring on the keyboard position or the add-on shown in the details panel."""
+        k = self.kit
+        if a.key in self.flash:
+            col = GREEN if a.enabled else (200, 200, 210)
+            img = k.photo(("flash", w, h, r, a.enabled), lambda: rounded(w, h, r, (*col, 40), (*col, 230)))
+            self.c.create_image(x, y, anchor="nw", image=img, tags=tags)
+        if a.key == self.cursor_key or (self.insp is not None and a.key == self.inspect_key):
+            img = k.photo(("focusring", w, h, r), lambda: rounded(w, h, r, (255, 255, 255, 10), (255, 255, 255, 190)))
+            self.c.create_image(x, y, anchor="nw", image=img, tags=tags)
 
     def _thumb(self, a, x, y, w, h, tags):
         s, k = self.kit.s, self.kit
@@ -1838,6 +1891,7 @@ class App(LiveryMixin):
                                                                          110 if on else 70, tint)[0])
         k.bind(tag, "<Enter>", lambda e: self.c.itemconfigure(bg, image=hover))
         k.bind(tag, "<Leave>", lambda e: self.c.itemconfigure(bg, image=normal))
+        self._marks(a, x, y, s(cw), s(ch), s(16), tags + (hit,))
         self._thumb(a, x + s(12), y + s(12), cw - 24, th, tags + (hit,))
         self._badges(a, x + s(52) if not self.pick else x + s(20), y + s(20), tags + (hit,))
         if not self.pick:
@@ -1892,6 +1946,7 @@ class App(LiveryMixin):
                                                                          110 if on else 70, tint)[0])
         k.bind(tag, "<Enter>", lambda e: self.c.itemconfigure(bg, image=hover))
         k.bind(tag, "<Leave>", lambda e: self.c.itemconfigure(bg, image=normal))
+        self._marks(a, x, y, s(cw), s(ch), s(14), tags + (hit,))
         self._thumb(a, x + s(8), y + s(8), cw - 16, th, tags + (hit,))
         if not self.pick:
             self._card_checkbox(a, x + s(14), y + s(14), tag, tags)
@@ -1912,11 +1967,10 @@ class App(LiveryMixin):
         s, k = self.kit.s, self.kit
         x = self.gx + s(14)
         avail = (self.gw - s(14) - s(10)) / k.scale - 94           # room right of checkbox + switch (unscaled)
-        cols = {"Status": 150, "Type": 96, "Built for": 84, "Version": 76, "Size": 80, "Folder": 160}
-        order = ["Status", "Type", "Built for", "Version", "Size", "Folder"]
+        cols = {"Type": 96, "Built for": 84, "Version": 76, "Size": 80, "Folder": 170}
+        order = ["Type", "Built for", "Version", "Size", "Folder"]
         actions = 80 if not self.pick else 0
-        steps = [("drop", "Folder"), ("drop", "Version"), ("drop", "Built for"), ("drop", "Type"), ("dot", "Status"),
-                 ("drop", "Size")]
+        steps = [("drop", "Folder"), ("drop", "Version"), ("drop", "Built for"), ("drop", "Type"), ("drop", "Size")]
         while avail - actions - sum(cols.values()) - 10 < NAME_MIN and steps:
             how, col = steps.pop(0)
             if how == "drop":
@@ -1982,6 +2036,7 @@ class App(LiveryMixin):
             edge = k.photo(("seledge", w), lambda: rounded(w, s(ROW_H), s(11), (*ACCENT, 34), (*ACCENT, 230)),
                            slot="seledge")
             self.c.create_image(self.gx, y, anchor="nw", image=edge, tags=tags + (hit,))
+        self._marks(a, self.gx, y, w, s(ROW_H), s(11), tags + (hit,))
         cols = self._cols
         cy = y + s(ROW_H) / 2
         if not self.pick:
@@ -2258,6 +2313,13 @@ class App(LiveryMixin):
         def go():
             self.busy = True
             self.set_status("Switching add-ons…")
+            # show the result straight away; the rescan afterwards puts right anything that didn't work
+            changed = {k_: True for k_ in plan.enable} | {k_: False for k_ in plan.disable}
+            for k_, v_ in changed.items():
+                if k_ in self.by_key:
+                    self.by_key[k_].enabled = v_
+            self.flash = set(changed)
+            self.render_visible()
 
             def work():
                 return core.apply_plan(self.cfg, self.by_key, plan, comm,
@@ -2272,8 +2334,6 @@ class App(LiveryMixin):
                 extra = [] if exact else [k for k in res.done_on + res.done_off if k not in set(want_on) | set(want_off)]
                 msg = res.message()
                 if label and len(res.done_on) + len(res.done_off) == 1:
-                    msg = f"{label} turned {'on' if res.done_on else 'off'}."
-                if label and len(res.done_on) + len(res.done_off) == 1:
                     msg = f"{label} {'added to' if res.done_on else 'removed from'} Community."
                 elif res.done_on or res.done_off:
                     bits = []
@@ -2286,6 +2346,8 @@ class App(LiveryMixin):
                     msg += f" Includes {len(extra)} linked add-on{'s' if len(extra) != 1 else ''}."
                 self.set_status(msg)
                 self.rebuild(keep_scroll=True)
+                gen = self._flash_gen = getattr(self, "_flash_gen", 0) + 1
+                self.root.after(1400, lambda: gen == self._flash_gen and self._end_flash())
                 if record and (res.done_on or res.done_off):
                     self.undo_stack = (self.undo_stack + [(msg, before)])[-25:]
                     if not after:
@@ -2296,6 +2358,11 @@ class App(LiveryMixin):
                     after()
             self.bg(work, done)
         self._sim_guard(go)
+
+    def _end_flash(self):
+        if self.flash:
+            self.flash = set()
+            self.render_visible()
 
     def bulk(self, on: bool):
         keys = {a.key for a in self.view_addons()}
@@ -2487,6 +2554,18 @@ class App(LiveryMixin):
             self.root.after(60, lambda: self.open_addon(self.by_key[p["target"]]))
 
     # ================================================== menus
+    def view_menu(self, x):
+        """The ⋯ button next to the filters: bulk actions for what's shown (and the folder's own actions)."""
+        s = self.kit.s
+        n = len(self.view_addons())
+        items = [("Add All Shown to Community", lambda: self.bulk(True)) if n else ("Add All Shown to Community", None),
+                 ("Remove All Shown From Community…", lambda: self.bulk(False)) if n
+                 else ("Remove All Shown From Community…", None)]
+        if self.view.startswith(FOLDER):
+            path = self.view[len(FOLDER):]
+            items += [None, ("Folder", None, "header"), ("Folder Options…", lambda: self.folder_menu(path, x))]
+        Menu(self, x, s(136), items, width=290, align="right")
+
     def main_menu(self, x):
         s = self.kit.s
         Menu(self, x, s(70), [
@@ -2581,6 +2660,167 @@ class App(LiveryMixin):
     # ================================================== add-on actions
     def open_addon(self, a):
         sheets.AddonSheet(self, a)
+
+    # ================================================== details panel
+    def _inspected(self, full_w):
+        k = self.inspect_key
+        if not k or self.pick or not self.is_addon_view() or k not in self.by_key:
+            return None
+        if full_w / self.kit.scale - INSP_W - 16 < INSP_MIN_LIST:
+            return None
+        return self.by_key[k]
+
+    def inspect(self, a):
+        """Show an add-on in the details panel (or the full details window when there's no room for it)."""
+        W, _ = self.size()
+        self.cursor_key = a.key
+        self.c.focus_set()                  # so Space / arrows go to the list, not the search box
+        if (W - self.gx - self.kit.s(24)) / self.kit.scale - INSP_W - 16 < INSP_MIN_LIST:
+            self.render_visible()
+            self.open_addon(a)
+            return
+        if self.inspect_key == a.key and self.insp:
+            return
+        self.inspect_key = a.key
+        self.rebuild(keep_scroll=True)
+
+    def close_inspector(self):
+        self.inspect_key = None
+        self.rebuild(keep_scroll=True)
+
+    def _build_inspector(self, a):
+        s, k = self.kit.s, self.kit
+        W, H = self.size()
+        T = ("main", "chrome", "insp")
+        pw = INSP_W
+        x = W - s(24) - s(pw)
+        y = s(146)
+        ph = (H - y) / k.scale - 24
+        self.panel(x, y, pw, ph, 16, T, 20, 40, (16, 80, 8), slot="insp")
+        Button(k, x + s(pw - 12 - 30), y + s(12), 30, 30, "", "plain", icon_name="close", icon_size=13,
+               command=self.close_inspector, tags=T)
+        cx, inner = x + s(16), pw - 32
+        cy = y + s(16)
+        if ph > 560:
+            th = int(inner * 0.5625)
+            self._thumb(a, cx, cy + s(34), inner, th, T)
+            cy += s(34 + th + 14)
+        else:
+            cy += s(40)
+        nf = k.font(16, kind="semibold")
+        name = k.truncate(self.caption(a), nf, s(inner), 2)
+        t = self.c.create_text(cx, cy, anchor="nw", text=name, fill=TEXT, font=nf, width=s(inner), tags=T)
+        cy = self.c.bbox(t)[3] + s(4)
+        self.c.create_text(cx, cy, anchor="nw", text=k.truncate(a.creator or a.name, k.font(12), s(inner)),
+                           fill=rgb_hex(BLUE_TEXT), font=k.font(12), tags=T)
+        cy += s(30)
+        # in / out of Community
+        box = k.photo(("inspbox", inner), lambda: rounded(s(inner), s(46), s(11), (255, 255, 255, 12),
+                                                          (255, 255, 255, 22)))
+        self.c.create_image(cx, cy, anchor="nw", image=box, tags=T)
+        Toggle(k, cx + s(10), cy + s(9), a.enabled, lambda v: self.switch(a, v), tags=T)
+        lf = k.font(13, kind="semibold")
+        self.c.create_text(cx + s(66), cy + s(23), anchor="w", text=IN_C if a.enabled else OUT_C,
+                           fill="#7CE495" if a.enabled else TEXT2, font=lf, tags=T)
+        cy += s(60)
+        m = self.m(a)
+        facts = [("Type", a.ctype), ("Built for", f"MSFS {a.build}"), ("Version", a.version or "-"),
+                 ("Size", core.human_size(self.size_of(a)) or "…"), ("Folder", self.folder_label(a) or "-")]
+        flags = [t for t, on in (("Always on", m.get("persistent")), ("Never enable", m.get("never")),
+                                 ("Same name as another add-on", a.duplicate), ("Hidden", m.get("hidden"))) if on]
+        if flags:
+            facts.append(("Marked", ", ".join(flags)))
+        needs = core.deps_of(self.cfg, a.key, self.by_key)
+        if needs:
+            facts.append(("Needs", ", ".join(self.dep_name(d) for d in needs)))
+        used = core.dependents_of(self.cfg, a.key, self.by_key)
+        if used:
+            facts.append(("Needed by", ", ".join(self.dep_name(d) for d in used)))
+        presets = self.presets_with(a.key)
+        if presets:
+            facts.append(("Presets", ", ".join(presets)))
+        if self.tags_of(a):
+            facts.append(("Tags", ", ".join(self.tags_of(a))))
+        bottom = y + s(ph) - s(60)
+        f, lf2 = k.font(12), k.font(11.5)
+        for label, val in facts:
+            if cy + s(22) > bottom:
+                break
+            self.c.create_text(cx, cy, anchor="nw", text=label, fill=TEXT3, font=lf2, tags=T)
+            lines = 2 if label in ("Needs", "Needed by", "Presets", "Marked") else 1
+            vt = self.c.create_text(cx + s(84), cy, anchor="nw", text=k.truncate(val, f, s(inner - 84), lines),
+                                    fill=TEXT2, font=f, width=s(inner - 84), tags=T)
+            cy = max(cy + s(22), self.c.bbox(vt)[3] + s(6))
+        if a.key in self.problems:
+            missing = ", ".join(self.dep_name(d) for d, _ in self.problems[a.key])
+            if cy + s(40) < bottom:
+                self.c.create_text(cx, cy + s(4), anchor="nw", text=k.truncate("⚠ Missing: " + missing, f, s(inner), 2),
+                                   fill="#FFC26B", font=f, width=s(inner), tags=T)
+        by = y + s(ph) - s(48)
+        bf = k.font(12.5, kind="semibold")
+        Button(k, cx, by, 104, 32, "Folder", "glass", icon_name="folder", icon_size=14, font=bf, radius=9,
+               command=lambda: open_in_explorer(a.path), tags=T)
+        Button(k, cx + s(112), by, inner - 112 - 42, 32, "All Details…", "glass", font=bf, radius=9,
+               command=lambda: self.open_addon(a), tags=T)
+        Button(k, cx + s(inner - 34), by, 34, 32, "", "glass", icon_name="more", icon_size=14, radius=9,
+               command=lambda: self.addon_menu(a, cx + s(inner), by + s(36)), tags=T)
+
+    # ================================================== keyboard
+    def _keys_ok(self):
+        return not (self.sheets or self.pick or self.busy or self.c.find_withtag("pop")) and self.is_addon_view()
+
+    def _list_order(self):
+        return [it for it, _x, _y in self.pos if isinstance(it, core.Addon)]
+
+    def _key_move(self, step):
+        if not self._keys_ok():
+            return
+        order = self._list_order()
+        if not order:
+            return
+        keys = [a.key for a in order]
+        i = keys.index(self.cursor_key) + step if self.cursor_key in keys else (0 if step > 0 else len(keys) - 1)
+        i = max(0, min(len(keys) - 1, i))
+        self.cursor_key = keys[i]
+        if self.c.focus_get() is not self.c:
+            self.c.focus_set()
+        # keep it in view
+        _H = self.size()[1]
+        y = next(yy for it, _x, yy in self.pos if it is order[i])
+        view_h = _H - self.content_top - self.kit.s(20)
+        if y < self.scroll_y:
+            self.scroll_y = y
+        elif y + self.item_h > self.scroll_y + view_h:
+            self.scroll_y = y + self.item_h - view_h
+        self._clamp_scroll()
+        if self.insp:
+            self.inspect_key = self.cursor_key
+            self.rebuild(keep_scroll=True)
+        else:
+            self.render_visible()
+        return "break"
+
+    def _key_space(self, e=None):
+        if isinstance(self.root.focus_get(), tk.Entry) or not self._keys_ok():
+            return
+        a = self.by_key.get(self.cursor_key)
+        if a and any(x is a for x in self._list_order()):
+            self.switch(a, not a.enabled)
+        return "break"
+
+    def _key_enter(self, e=None):
+        if isinstance(self.root.focus_get(), tk.Entry) or not self._keys_ok():
+            return
+        a = self.by_key.get(self.cursor_key)
+        if a:
+            self.inspect(a)
+        return "break"
+
+    def _key_find(self, e=None):
+        if hasattr(self, "search") and not self.sheets:
+            self.search.entry.focus_set()
+            self.search.entry.select_range(0, "end")
+        return "break"
 
     def regen_layout(self, a):
         if self.lm_blocked(a, "changed"):

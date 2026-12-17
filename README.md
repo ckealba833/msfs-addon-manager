@@ -45,9 +45,16 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
   (Aircraft, Scenery, Library, Utility, Other, read from each manifest) - switch with **Folders | Types**
   in the sidebar. The Type filter above the list works in both. Every sidebar section folds shut with a
   click on its heading.
+- **Details panel:** click an add-on to see it on the right - thumbnail, In Community switch, type,
+  version, size, folder, what it needs and what needs it, presets and tags. **All Details…** opens
+  everything. (On narrow windows the full details window opens instead.)
+- **Keyboard:** ↑ / ↓ move through the list (the details panel follows), Space adds or removes,
+  Enter opens details, Ctrl+F jumps to search, Esc closes the panel, Ctrl+Z undoes.
+- **Instant feedback:** a switched add-on flips straight away and glows for a moment. Sidebar counts
+  show the total, with the number in Community in green beside it.
 - **Library:** one or more add-on folders with any sub-folders you like. Every folder with a
   `manifest.json` is an add-on. Cards (with thumbnails), list (sortable columns) or gallery view;
-  search, filters for In / Not in Community, type and tag, sort by name, recently added, size or type.
+  search, filters for type, Built for and tag (the ⋯ next to them adds or removes everything shown), sort by name, recently added, size or type.
 - **In Community / Not in Community:** every view is split into these two sections (fold either one);
   rows and cards in Community are tinted green with a status pill. List view is the default and keeps
   names readable on narrow windows (less important columns step aside).
