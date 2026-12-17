@@ -11,6 +11,7 @@ any NTFS drive. Symbolic links can be chosen in Settings (needed for network sha
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -160,6 +161,9 @@ def load_config() -> dict:
             if "setup_done" not in data:   # settings from before the setup existed: once only
                 cfg["fast_launch"] = False                       # now off by default
                 cfg["setup_done"] = bool(cfg.get("community_path") and cfg.get("library_roots"))
+            # sidebar headings renamed: keep sections folded that were folded
+            ren = {"BROWSE": "ADDONS", "LIVERIES": "LIVERY MANAGER"}
+            cfg["side_collapsed"] = list(dict.fromkeys(ren.get(c, c) for c in cfg.get("side_collapsed", [])))
             # 2.1 and older: folders set to "By type" one by one -> types for the whole sidebar
             if "sidebar_mode" not in data and data.get("flat_roots"):
                 cfg["sidebar_mode"] = "types"
@@ -224,7 +228,9 @@ def lp(path: str) -> str:
     return "\\\\?\\" + p
 
 
+@functools.lru_cache(maxsize=16384)
 def norm(p: str) -> str:
+    """Comparable form of a path (case, separators, long-path prefix). Cached: it is called very often."""
     if p.startswith("\\\\?\\UNC\\"):
         p = "\\\\" + p[8:]
     elif p.startswith("\\\\?\\"):

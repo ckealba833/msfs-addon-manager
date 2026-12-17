@@ -31,7 +31,7 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 - **Install:** drag livery zips, folders or `.ini` files anywhere onto the window (or **Install Liveries**).
   Packs, zips inside zips and ready-made livery packages work; the aircraft and configuration are
   detected from each `livery.cfg` (PMDG 737/777/DC-6, Fenix A319/A320/A321, iniBuilds A300/A340/A350/A380).
-- **LIVERIES** in the sidebar: all liveries, by developer and aircraft, with thumbnails, search and
+- **LIVERY MANAGER** in the sidebar: all liveries, by developer and aircraft, with thumbnails, search and
   the aircraft's filters (PMDG configuration, winglets, 777 engines; Fenix engines and wingtips...).
   Cards or a compact list (registration, variant, source). **Livery Packs** lists livery add-ons from
   your library that weren't installed by the app - they're added to Community like any add-on.
@@ -48,7 +48,7 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 
 - **Built for:** each add-on shows whether it was built for MSFS 2024 or is an MSFS 2020 package
   running in compatibility (read from its manifest.json), with a matching filter.
-- **Browse by Folders or Types:** the sidebar lists your add-ons either by your own folders or by type
+- **ADDONS: Folders or Types:** the sidebar lists your add-ons either by your own folders or by type
   (Aircraft, Scenery, Library, Utility, Other, read from each manifest) - switch with **Folders | Types**
   in the sidebar. The Type filter above the list works in both. Every sidebar section folds shut with a
   click on its heading; folders and livery developers start folded and remember what you open.

@@ -155,7 +155,7 @@ class LiveryMixin:
         for l in self.liveries:
             if l.aircraft in shown:
                 counts[l.aircraft] = counts.get(l.aircraft, 0) + 1
-        rows = [("head", "LIVERIES"),
+        rows = [("head", "LIVERY MANAGER"),
                 ("item", "All Liveries", LIV + "All", str(sum(counts.values())), 0, "tag")]
         expanded = set(self.cfg.get("livery_expanded", []))   # developers start folded until opened
         for dev in lcore.DEVELOPERS:

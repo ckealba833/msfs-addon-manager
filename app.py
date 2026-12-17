@@ -47,7 +47,7 @@ FOLDER, PRESET = "folder:", "preset:"
 
 IN_C, OUT_C = "In Community", "Not in Community"
 BUILDS = {"MSFS 2024": "2024", "MSFS 2020": "2020"}
-SORTS = {"name": "Name", "recent": "Recently added", "size": "Size", "type": "Type"}
+SORTS = {"name": "Name", "developer": "Developer", "recent": "Recently added", "size": "Size", "type": "Type"}
 
 
 class Menu:
@@ -609,6 +609,8 @@ class App(LiveryMixin):
             out.sort(key=lambda a: -(self.size_of(a) or 0))
         elif sort == "type":
             out.sort(key=lambda a: (a.ctype, self.caption(a).lower()))
+        elif sort == "developer":     # A-Z by developer, add-ons with no developer last
+            out.sort(key=lambda a: (not a.creator.strip(), a.creator.strip().lower(), self.caption(a).lower()))
         else:
             out.sort(key=lambda a: self.caption(a).lower())
         return out
@@ -688,7 +690,7 @@ class App(LiveryMixin):
             by_type.setdefault(t, []).append(a)
         by_types = self.cfg.get("sidebar_mode") == "types"
         if self.addons:
-            rows.append(("mode", "BROWSE"))
+            rows.append(("mode", "ADDONS"))
         if by_type and by_types:
             for t in core.TYPE_FILTERS:
                 if t in by_type and t != "Livery":          # livery packs are listed under LIVERIES
@@ -731,10 +733,20 @@ class App(LiveryMixin):
         side_folders = [f for f in self.folders if not any(core.under(f, d) for d in self.lm_dirs)]
         if side_folders:
             expanded = set(self.cfg.get("expanded", []))   # folders start folded until opened
-            counts = {}
-            for f in self.folders:
-                inside = [a for a in self.addons if core.under(a.path, f)]
-                counts[f] = (sum(a.enabled for a in inside), len(inside))
+            # one pass: each add-on counts towards its folder and every folder above it (up to its root)
+            tally: dict[str, list[int]] = {}
+            for a in self.addons:
+                root_n, p = core.norm(a.root), a.folder
+                while True:
+                    t = tally.setdefault(core.norm(p), [0, 0])
+                    t[0] += a.enabled
+                    t[1] += 1
+                    up = os.path.dirname(p)
+                    if core.norm(p) == root_n or up == p:
+                        break
+                    p = up
+            counts = {f: tuple(tally.get(core.norm(f), (0, 0))) for f in self.folders}
+            parents = {os.path.dirname(o) for o in self.folders}
             roots = self.roots()
             for f in side_folders:
                 root = next((r for r in roots if core.under(f, r)), None)
@@ -754,7 +766,7 @@ class App(LiveryMixin):
                 on, tot = counts[f]
                 if self.cfg.get("hide_empty_folders") and not tot:
                     continue
-                has_kids = any(os.path.dirname(o) == f for o in self.folders)
+                has_kids = f in parents
                 if depth == 0:
                     lm_roots = [d for d in self.lm_dirs if self.is_lm_root(d)]
                     label = self.cfg["root_captions"].get(f) or (
@@ -768,7 +780,7 @@ class App(LiveryMixin):
 
     def set_sidebar_mode(self, mode):
         self.cfg["sidebar_mode"] = mode
-        col = [c for c in self.cfg.get("side_collapsed", []) if c != "BROWSE"]   # show what was just picked
+        col = [c for c in self.cfg.get("side_collapsed", []) if c != "ADDONS"]   # show what was just picked
         self.cfg["side_collapsed"] = col
         if self.view.startswith(FOLDER if mode == "types" else TYPE) and self.view != TYPE + "Livery":
             self.view = ALL
@@ -831,16 +843,17 @@ class App(LiveryMixin):
                 continue
             kind = r[0]
             if kind == "mode":
-                # BROWSE heading with the Folders | Types switch; the heading text folds the section
+                # ADDONS heading with the Folders | Types switch; the heading text folds the section
                 folded = r[1] in self.cfg.get("side_collapsed", [])
                 ht = k.tag("shead")
-                self.c.create_rectangle(x0 + s(8), y + s(6), x0 + s(110), y + s(32), fill="", outline="",
-                                        tags=tags + (ht,))
+                tw = k.font(10.5, "bold").measure(r[1])
+                self.c.create_rectangle(x0 + s(8), y + s(6), x0 + s(18) + tw + s(26), y + s(32), fill="",
+                                        outline="", tags=tags + (ht,))
                 self.c.create_text(x0 + s(18), y + s(13), anchor="nw", text=r[1], fill=TEXT3,
                                    font=k.font(10.5, "bold"), tags=tags + (ht,))
                 chev = "chevron" if folded else "chevron_down"
                 img = k.photo(("ico", chev, 10, (110, 110, 122)), lambda c=chev: icon(c, s(10), (110, 110, 122)))
-                self.c.create_image(x0 + s(84), y + s(19), image=img, tags=tags + (ht,))
+                self.c.create_image(x0 + s(18) + tw + s(10), y + s(19), image=img, tags=tags + (ht,))
                 k.bind(ht, "<Button-1>", lambda e, n=r[1]: self.toggle_section(n))
                 self.c.tag_bind(ht, "<Enter>", lambda e: self.c.configure(cursor="hand2"))
                 self.c.tag_bind(ht, "<Leave>", lambda e: self.c.configure(cursor=""))
