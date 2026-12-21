@@ -203,6 +203,303 @@ class FolderPickSheet(Sheet):
 
 
 # ======================================================================
+# Install add-ons (drag & drop outside Livery Manager, or ⋯ → Install Add-ons…)
+# ======================================================================
+class AddonInstallSheet(Sheet):
+    """Add-ons found in dropped zips / folders go into a library folder you pick."""
+    W = 640
+    R = 46
+
+    def __init__(self, app, initial=None):
+        self.H = min(600, int(app.size()[1] / app.kit.scale) - 40)
+        super().__init__(app, self.W, self.H, closable=True)
+        self.found: list = []
+        self.busy = False
+        self.add_to_comm = bool(app.cfg.get("install_add_to_community", False))
+        v = app.view
+        self.dest = v[len("folder:"):] if v.startswith("folder:") and v[len("folder:"):] in app.folders else (
+            app.cfg.get("addon_install_dir") if app.cfg.get("addon_install_dir") in app.folders else None)
+        self.text(28, 24, "Install Add-ons", 20, kind="semibold")
+        self.text(28, 56, "Zips or folders with a manifest.json. They're copied into a folder of your library.", 13,
+                  TEXT2, width=self.W - 56)
+        self.button(self.W - 28 - 30, 22, 30, 30, "", "plain", icon_name="close", command=self.try_close)
+        self.dyn = self.kit.tag("dyn")
+        self._draw()
+        if initial:
+            self.add(initial)
+
+    def T(self):
+        return (self.tag, self.dyn)
+
+    # ---- drawing
+    def _draw(self):
+        self.c.delete(self.dyn)
+        W, H, k = self.W, self.H, self.kit
+        top = 92
+        list_h = H - top - 12 - 44 - 2 * 54 - 16 - 70
+        if not self.found:
+            self.group(28, top, W - 56, list_h)
+            self._t(W / 2, top + list_h / 2 - 12, "Drop add-on zips or folders here", 15, TEXT2, anchor="center",
+                    kind="semibold")
+            self._t(W / 2, top + list_h / 2 + 14, "or use Add Zips… / Add Folder… below", 12, TEXT3, anchor="center")
+        else:
+            rows_fit = max(1, int((list_h - 8) // self.R))
+            list_h = min(len(self.found), rows_fit) * self.R + 8 if len(self.found) <= rows_fit else list_h
+            self.area = ListArea(self, 28, top, W - 56, list_h, self.R, len(self.found), self._row)
+        by = top + list_h + 12
+        for x, w, label, cmd, st in ((28, 112, "Add Zips…", self.browse_zips, "glass"),
+                                     (148, 124, "Add Folder…", self.browse_folder, "glass")):
+            Button(k, self.X(x), self.Y(by), w, 32, label, st, radius=9, font=k.font(12.5, kind="semibold"),
+                   command=cmd, tags=self.T())
+        if self.found:
+            Button(k, self.X(W - 28 - 80), self.Y(by), 80, 32, "Clear", "plain", radius=9,
+                   font=k.font(12.5, kind="semibold"), command=self.clear, tags=self.T())
+        gy = by + 44
+        self._group(28, gy, W - 56, 2 * 54)
+        self._t(44, gy + 9, "Install to", 13, TEXT, kind="semibold")
+        label = self._dest_label()
+        self._t(44, gy + 29, k.truncate(label, k.font(11.5), k.s(W - 88 - 130)), 11.5,
+                TEXT3 if self.dest else rgb_hex(ORANGE))
+        Button(k, self.X(W - 44 - 116), self.Y(gy + 11), 116, 30, "Choose…", "glass", radius=9,
+               font=k.font(12.5, kind="semibold"), command=self.choose_dest, tags=self.T())
+        self.c.create_line(self.X(44), self.Y(gy + 54), self.X(W - 44), self.Y(gy + 54), fill="#45454A",
+                           tags=self.T())
+        self._t(44, gy + 54 + 9, "Add to Community after installing", 13, TEXT, kind="semibold")
+        self._t(44, gy + 54 + 29, "Off: they're installed but stay out of the sim until you add them", 11.5, TEXT3)
+        Toggle(k, self.X(W - 44 - 46), self.Y(gy + 54 + 13), self.add_to_comm, self._set_comm, tags=self.T())
+        self.status = self._t(28, H - 50, self._summary(), 12, TEXT2)
+        Button(k, self.X(W - 28 - 140), self.Y(H - 58), 140, 36, "Installing…" if self.busy else "Install",
+               "primary", radius=10, font=k.font(13, kind="semibold"), command=self.start, tags=self.T())
+
+    def _t(self, x, y, t, size, color, anchor="nw", kind="text"):
+        return self.c.create_text(self.X(x), self.Y(y), anchor=anchor, text=t, fill=color,
+                                  font=self.kit.font(size, kind=kind), tags=self.T())
+
+    def _group(self, x, y, w, h):
+        s = self.kit.s
+        img = self.kit.photo(("grp", w, h), lambda: rounded(s(w), s(h), s(12), (255, 255, 255, 14),
+                                                          (255, 255, 255, 22), sheen=False))
+        self.c.create_image(self.X(x), self.Y(y), anchor="nw", image=img, tags=self.T())
+
+    def group(self, x, y, w, h):
+        self._group(x, y, w, h)
+
+    def _row(self, i, x, y, tags):
+        f = self.found[i]
+        k, W = self.kit, self.W
+        have = self._existing(f)
+        if i:
+            self.c.create_line(self.X(44), self.Y(y - 2), self.X(W - 44), self.Y(y - 2), fill="#45454A",
+                               tags=self.T() + tags)
+        f1, f2 = k.font(13, kind="semibold"), k.font(11)
+        self.c.create_text(self.X(44), self.Y(y + 6), anchor="nw", fill=TEXT, font=f1, tags=self.T() + tags,
+                           text=k.truncate(f.title, f1, k.s(W - 88 - 110)))
+        sub = f"{f.name}  ·  {f.ctype}  ·  {core.human_size(f.size)}" + ("  ·  already installed" if have else "")
+        self.c.create_text(self.X(44), self.Y(y + 25), anchor="nw", fill=rgb_hex(ORANGE) if have else TEXT3, font=f2,
+                           tags=self.T() + tags, text=k.truncate(sub, f2, k.s(W - 88 - 110)))
+        Button(k, self.X(W - 44 - 90), self.Y(y + 8), 90, 30, "Remove", "plain", radius=9,
+               font=k.font(12, kind="semibold"), command=lambda n=i: self.remove(n), tags=self.T() + tags)
+
+    def _dest_label(self):
+        if not self.dest:
+            return "Choose a folder of your library" if self.app.roots() else \
+                "No library folder yet - add one in Settings → Library"
+        root = next((r for r in self.app.roots() if core.under(self.dest, r)), None)
+        if root:
+            cap = self.app.cfg["root_captions"].get(root) or os.path.basename(root.rstrip("\\/")) or root
+            rel = os.path.relpath(self.dest, root)
+            return cap + ("" if rel == "." else " › " + rel.replace(os.sep, " › ")) + "   ·   " + \
+                self.dest.replace("\\", "/")
+        return self.dest.replace("\\", "/")
+
+    def _summary(self):
+        if not self.found:
+            return ""
+        n = len(self.found)
+        size = core.human_size(sum(f.size for f in self.found))
+        dup = sum(1 for f in self.found if self._existing(f))
+        return f"{n} add-on{'s' if n != 1 else ''} · {size}" + (f" · {dup} already installed" if dup else "")
+
+    def _existing(self, f):
+        return self.app.by_key.get(f.name.lower())
+
+    def on_wheel(self, d):
+        if getattr(self, "area", None) is not None and self.found:
+            self.area.wheel(d)
+
+    # ---- choosing
+    def _set_comm(self, on):
+        self.add_to_comm = bool(on)
+        self.app.cfg["install_add_to_community"] = self.add_to_comm
+        self.app.save()
+
+    def choose_dest(self, then=None):
+        if self.busy:
+            return
+        if not self.app.roots():
+            self.app.alert("No library folder", "Add the folder that holds your add-ons in Settings → Library first.")
+            return
+
+        def pick(p):
+            self.dest = p
+            self.app.cfg["addon_install_dir"] = p
+            self.app.save()
+            self._draw()
+            if then:
+                then()
+        FolderPickSheet(self.app, "Install the add-ons into…", pick,
+                        note="Pick a folder of your library (or make a new one).")
+
+    def add(self, paths):
+        if self.busy or not paths:
+            return
+        self.set_status("Looking for add-ons…")
+
+        def done(res):
+            if isinstance(res, Exception):
+                self.set_status(f"Couldn't read that: {res}")
+                return
+            found, empty = res
+            have = {f.name.lower() for f in self.found}
+            self.found += [f for f in found if f.name.lower() not in have]
+            self._draw()
+            if empty:
+                names = ", ".join(os.path.basename(e.rstrip("\\/")) for e in empty[:3]) + \
+                    (f" and {len(empty) - 3} more" if len(empty) > 3 else "")
+                self.app.alert("No add-on found", f"{names}: no folder with a manifest.json in it. Liveries go in "
+                               "the Livery Manager section (drop them there). Only .zip archives can be read - "
+                               "unpack .7z / .rar files first.")
+        self.app.bg(lambda: core.find_addons(paths), done)
+
+    def remove(self, i):
+        if not self.busy and 0 <= i < len(self.found):
+            del self.found[i]
+            self._draw()
+
+    def clear(self):
+        if not self.busy:
+            self.found = []
+            self._draw()
+
+    def browse_zips(self):
+        f = filedialog.askopenfilenames(parent=self.app.root, title="Select add-on zips",
+                                        filetypes=[("Zip files", "*.zip")])
+        if f:
+            self.add(list(f))
+
+    def browse_folder(self):
+        d = filedialog.askdirectory(parent=self.app.root, title="Select an add-on folder")
+        if d:
+            self.add([os.path.normpath(d)])
+
+    def set_status(self, t):
+        try:
+            self.c.itemconfigure(self.status, text=t)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def try_close(self):
+        if self.busy:
+            self.set_status("Installing… please wait for it to finish.")
+            return
+        self.close()
+
+    # ---- installing
+    def start(self):
+        if self.busy:
+            return
+        if not self.found:
+            self.set_status("Add some add-ons first.")
+            return
+        if not self.dest or not os.path.isdir(self.dest):
+            self.choose_dest(then=self.start)
+            return
+        dupes = [f for f in self.found if self._existing(f)]
+        if dupes:
+            shown = "\n".join(f"•  {f.title}" for f in dupes[:6]) + (f"\n…and {len(dupes) - 6} more"
+                                                                    if len(dupes) > 6 else "")
+            self.app.confirm(f"{'This add-on is' if len(dupes) == 1 else f'{len(dupes)} add-ons are'} already "
+                             "installed", shown + "\n\nReplace swaps the installed copy for this one (and puts it in "
+                             "the folder you picked). Skip leaves them as they are; the rest still installs.",
+                             "Replace", lambda: self._run(replace=True), cancel_text="Skip",
+                             on_cancel=lambda: self._run(replace=False))
+            return
+        self._run(replace=False)
+
+    def _run(self, replace):
+        app, cfg = self.app, self.app.cfg
+        todo, skipped, relink = [], [], set()
+        real_in_comm = {i.name.lower() for i in app.community if i.kind == "folder"}
+        for f in self.found:
+            old = self._existing(f)
+            if f.name.lower() in real_in_comm and not old:
+                skipped.append(f"{f.title} - already in Community as a folder (move it into your library first)")
+            elif old and not replace:
+                skipped.append(f"{f.title} - already installed (skipped)")
+            else:
+                todo.append((f, old))
+        if not todo:
+            self._finish([], skipped, [], set())
+            return
+        self.busy = True
+        self._draw()
+        total = max(1, sum(f.size for f, _ in todo))
+        dest = self.dest
+        community = cfg.get("community_path") or ""
+
+        def work():
+            done_bytes, installed, errors = 0, [], []
+            for f, old in todo:
+                try:
+                    if old is not None:                      # Replace: take the old copy out first
+                        if old.enabled and community:
+                            core.remove_link(os.path.join(community, old.link_name or core.link_name_for(cfg, old)))
+                            relink.add(old.key)
+                        if old.lm:
+                            raise OSError("it's a livery package - manage it in Livery Manager")
+                        core._rmtree(old.path)
+                    base = done_bytes
+
+                    def prog(b, base=base, f=f):
+                        app.ui(lambda: self.set_status(f"Installing {f.title}…  {int((base + b) * 100 / total)}%"))
+                    core.install_addon(f, dest, prog)
+                    installed.append(f)
+                except OSError as e:
+                    errors.append(f"{f.title}: {e}")
+                done_bytes += f.size
+            return installed, errors
+
+        def done(res):
+            self.busy = False
+            if isinstance(res, Exception):
+                res = ([], [str(res)])
+            installed, errors = res
+            self._finish(installed, skipped, errors, relink)
+        app.bg(work, done)
+
+    def _finish(self, installed, skipped, errors, relink):
+        app = self.app
+        keys = {f.name.lower() for f in installed}
+        want = (keys if self.add_to_comm else set()) | (relink & keys)
+        lines = []
+        if installed:
+            lines.append(f"Installed {len(installed)} add-on{'s' if len(installed) != 1 else ''} into "
+                         f"{self._dest_label().split('   ·   ')[0]}.")
+        lines += [f"Skipped: {x}" for x in skipped]
+        lines += [f"Couldn't install {x}" for x in errors]
+        msg = "\n".join(lines) or "Nothing was installed."
+        self.close()
+
+        def after():
+            if want:
+                ready = {k_ for k_ in want if k_ in app.by_key}
+                if ready:
+                    app.change(ready, set(), explicit=ready, record=False)
+            app.alert("Add-ons installed" if installed and not errors else "Install finished", msg)
+        app.refresh(full=True, after=after)
+
+
+# ======================================================================
 # Welcome
 # ======================================================================
 

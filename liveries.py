@@ -441,7 +441,7 @@ class LiveryMixin:
 
     def _liv_empty(self):
         sel = self.liv_sel()
-        dnd = "Drop livery zips anywhere in the window, or click Install Liveries."
+        dnd = "Drop livery zips here, or click Install Liveries."
         plain = "Click Install Liveries to add some."
         if sel != "All" and not any((self.liv_dev_of(l.aircraft) == sel[len(LDEV):]) if sel.startswith(LDEV)
                                     else l.aircraft == sel for l in self.liveries):
@@ -452,6 +452,14 @@ class LiveryMixin:
         return "No liveries yet", dnd if self.dnd_ok else plain
 
     # ================================================== actions
+    def open_addon_installer(self, paths=None):
+        import sheets  # noqa: PLC0415
+        if not self.cfg.get("library_roots"):
+            self.alert("No library folder", "Add the folder that holds your add-ons in Settings → Library first.",
+                       on_close=self.open_settings)
+            return
+        sheets.AddonInstallSheet(self, paths or [])
+
     def open_installer(self, paths=None):
         import sheets  # noqa: PLC0415
         if not self.cfg.get("community_path"):
@@ -676,10 +684,19 @@ class LiveryMixin:
             self._link_livery_packages()
 
     # ================================================== drag & drop
+    def drop_for_liveries(self) -> bool:
+        """Drops install liveries in the Livery Manager section (Livery Packs included), add-ons elsewhere.
+        An open installer decides for itself."""
+        import sheets  # noqa: PLC0415
+        if self.sheets:
+            return isinstance(self.sheets[-1], sheets.InstallSheet)
+        return self.is_livery_view() or self.view == "type:Livery"
+
     def _drop_enter(self, e):
         import sheets  # noqa: PLC0415
-        if self.sheets and not isinstance(self.sheets[-1], sheets.InstallSheet):
+        if self.sheets and not isinstance(self.sheets[-1], (sheets.InstallSheet, sheets.AddonInstallSheet)):
             return e.action
+        liv = self.drop_for_liveries()
         if not self.drop_tag:
             s, k = self.kit.s, self.kit
             W, H = self.size()
@@ -692,10 +709,12 @@ class LiveryMixin:
                                 tags=(self.drop_tag,))
             tray = k.photo(("ico", "tray", 48, (255, 255, 255)), lambda: icon("tray", s(48), (255, 255, 255)))
             self.c.create_image(W // 2, H // 2 - s(30), image=tray, tags=(self.drop_tag,))
-            self.c.create_text(W // 2, H // 2 + s(30), text="Drop to install liveries", fill="#FFFFFF",
-                               font=k.font(20, kind="semibold"), tags=(self.drop_tag,))
-            self.c.create_text(W // 2, H // 2 + s(60), text="Livery zips, folders or .ini files", fill="#D8E6FF",
-                               font=k.font(13), tags=(self.drop_tag,))
+            self.c.create_text(W // 2, H // 2 + s(30), text="Drop to install liveries" if liv else
+                               "Drop to install add-ons", fill="#FFFFFF", font=k.font(20, kind="semibold"),
+                               tags=(self.drop_tag,))
+            self.c.create_text(W // 2, H // 2 + s(60), text="Livery zips, folders or .ini files" if liv else
+                               "Zips or folders with a manifest.json", fill="#D8E6FF", font=k.font(13),
+                               tags=(self.drop_tag,))
         return e.action
 
     def _drop_leave(self):
@@ -707,8 +726,11 @@ class LiveryMixin:
         import sheets  # noqa: PLC0415
         self._drop_leave()
         paths = parse_drop(e.data)
-        if self.sheets and isinstance(self.sheets[-1], sheets.InstallSheet):
+        if self.sheets and isinstance(self.sheets[-1], (sheets.InstallSheet, sheets.AddonInstallSheet)):
             self.sheets[-1].add(paths)
         elif not self.sheets:
-            self.open_installer(paths)
+            if self.drop_for_liveries():
+                self.open_installer(paths)
+            else:
+                self.open_addon_installer(paths)
         return e.action

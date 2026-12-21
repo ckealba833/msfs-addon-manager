@@ -2671,6 +2671,7 @@ class App(LiveryMixin):
             else ("Clean Community…", self.clean_community),
             ("Manage Tags…", lambda: sheets.TagsSheet(self)),
             ("Show Hidden Add-ons", self.toggle_hidden, ("check", bool(self.cfg.get("show_hidden")))),
+            ("Install Add-ons…", self.open_addon_installer),
             ("Check for Updates…", lambda: self.check_updates(manual=True)),
             ("Settings…", self.open_settings),
         ], width=280, align="right")

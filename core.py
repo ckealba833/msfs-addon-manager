@@ -108,7 +108,9 @@ DEFAULT_CONFIG = {
     "launch_exe": "",             # custom launcher
     "fast_launch": False,         # -FastLaunch (skips the intro videos)
     "setup_done": False,          # the first-launch setup was finished
-    "check_updates": True,        # look for a new build on GitHub when the app starts
+    "check_updates": True,
+    "addon_install_dir": "",      # library folder add-ons were last installed into
+    "install_add_to_community": False,        # look for a new build on GitHub when the app starts
     "launch_preset": "",          # preset applied before launch ("" = keep current)
     "ask_preset_on_launch": True, # show the launch sheet (pick a preset) before starting MSFS
     "sort": "name",               # name | recent | size
@@ -1165,4 +1167,142 @@ start "" "%OLD%"
     env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")   # the new exe unpacks itself fresh
     subprocess.Popen(["cmd", "/c", script], env=env, close_fds=True,
                      creationflags=0x08000000 | 0x00000200)     # no window, own process group
+
+
+# --------------------------------------------------------------------------
+# Installing add-ons (drag & drop or Install Add-ons…) into a library folder
+# --------------------------------------------------------------------------
+
+@dataclass
+class FoundAddon:
+    """An add-on found in something dropped: a folder holding manifest.json, on disk or inside a zip."""
+    name: str            # package folder name (what goes into the library and Community)
+    title: str
+    ctype: str
+    size: int
+    source: str          # the zip or folder it came from
+    inner: str = ""      # zips: the package folder's path inside the zip ("" = on disk)
+    is_zip: bool = False
+
+
+def _found_from_manifest(name, data, size, source, inner="", is_zip=False):
+    try:
+        m = json.loads(data.decode("utf-8-sig")) if isinstance(data, bytes) else data
+    except ValueError:
+        m = {}
+    if not isinstance(m, dict):
+        m = {}
+    return FoundAddon(name=name, title=str(m.get("title") or name).strip(),
+                      ctype=type_label(str(m.get("content_type") or "")), size=size, source=source,
+                      inner=inner, is_zip=is_zip)
+
+
+def find_addons(paths: list[str]) -> tuple[list[FoundAddon], list[str]]:
+    """Add-ons inside dropped zips and folders (a package = a folder with manifest.json; nothing inside a
+    package is looked at again). Returns (found, things with no add-on in them)."""
+    found: list[FoundAddon] = []
+    empty: list[str] = []
+    for p in paths:
+        before = len(found)
+        try:
+            if os.path.isfile(p) and p.lower().endswith(".zip"):
+                with zipfile.ZipFile(lp(p)) as z:
+                    infos = z.infolist()
+                    roots = sorted({i.filename.replace("\\", "/").rsplit("/", 1)[0] for i in infos
+                                    if i.filename.replace("\\", "/").lower().endswith("/manifest.json")
+                                    or i.filename.lower() == "manifest.json"}, key=len)
+                    packages = []
+                    for r in roots:
+                        if not any(r == q or (q and r.startswith(q + "/")) for q in packages):
+                            packages.append(r)
+                    for r in packages:
+                        name = r.rsplit("/", 1)[-1] if r and r.lower() != "manifest.json" else \
+                            os.path.splitext(os.path.basename(p))[0]
+                        pre = (r + "/") if r and r.lower() != "manifest.json" else ""
+                        size = sum(i.file_size for i in infos if i.filename.replace("\\", "/").startswith(pre))
+                        data = z.read(pre + "manifest.json" if pre else next(i.filename for i in infos
+                                                                              if i.filename.lower() == "manifest.json"))
+                        found.append(_found_from_manifest(name, data, size, p, r if pre else "", True))
+            elif os.path.isdir(p):
+                for cur, dirs, files in os.walk(lp(p)):
+                    if "manifest.json" in (f.lower() for f in files):
+                        dirs[:] = []            # a package: don't look inside it again
+                        mf = next(f for f in files if f.lower() == "manifest.json")
+                        with open(os.path.join(cur, mf), "rb") as f:
+                            data = f.read()
+                        real = cur[4:] if cur.startswith("\\\\?\\") else cur
+                        found.append(_found_from_manifest(os.path.basename(real.rstrip("\\/")), data,
+                                                          folder_size(real), real))
+        except (OSError, zipfile.BadZipFile, StopIteration, KeyError):
+            pass
+        if len(found) == before:
+            empty.append(p)
+    # the same package dropped twice: keep the first
+    seen, out = set(), []
+    for f in found:
+        if f.name.lower() not in seen:
+            seen.add(f.name.lower())
+            out.append(f)
+    return out, empty
+
+
+def install_addon(f: FoundAddon, dest_dir: str, progress=None) -> str:
+    """Copy / extract one add-on into dest_dir. Built in a temporary folder next to it first and renamed
+    when complete, so a failed copy never leaves half an add-on. Returns the new folder.
+    progress(bytes_done) is called as it goes. Raises OSError when the target already exists."""
+    target = os.path.join(dest_dir, f.name)
+    if os.path.exists(lp(target)):
+        raise OSError(f"{f.name} is already in that folder")
+    tmp = os.path.join(dest_dir, f".installing-{f.name}")
+    if os.path.exists(lp(tmp)):
+        _rmtree(tmp)
+    os.makedirs(lp(tmp))
+    done = 0
+    try:
+        if f.is_zip:
+            pre = (f.inner + "/") if f.inner else ""
+            base = os.path.realpath(tmp)
+            with zipfile.ZipFile(lp(f.source)) as z:
+                for info in z.infolist():
+                    name = info.filename.replace("\\", "/")
+                    if not name.startswith(pre) or name == pre:
+                        continue
+                    rel = name[len(pre):]
+                    out = os.path.realpath(os.path.join(tmp, *rel.split("/")))
+                    if not (out == base or out.startswith(base + os.sep)):
+                        continue                     # a path that would escape the folder: ignored
+                    if info.is_dir():
+                        os.makedirs(lp(out), exist_ok=True)
+                        continue
+                    os.makedirs(lp(os.path.dirname(out)), exist_ok=True)
+                    with z.open(info) as src, open(lp(out), "wb") as dst:
+                        while True:
+                            chunk = src.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            dst.write(chunk)
+                            done += len(chunk)
+                            if progress:
+                                progress(done)
+        else:
+            for cur, dirs, files in os.walk(lp(f.source)):
+                rel = os.path.relpath(cur, lp(f.source))
+                os.makedirs(os.path.join(lp(tmp), rel), exist_ok=True)
+                for fn in files:
+                    src = os.path.join(cur, fn)
+                    shutil.copy2(src, os.path.join(lp(tmp), rel, fn))
+                    try:
+                        done += os.path.getsize(src)
+                    except OSError:
+                        pass
+                    if progress:
+                        progress(done)
+        os.replace(lp(tmp), lp(target))
+    except BaseException:
+        try:
+            _rmtree(tmp)
+        except OSError:
+            pass
+        raise
+    return target
 

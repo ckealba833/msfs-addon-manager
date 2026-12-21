@@ -109,6 +109,10 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 - **Updates:** the app checks GitHub for a newer build when it starts (Settings → Updates, or ⋯ → Check for
   Updates…), shows what's new, downloads it in the background and installs it when the app restarts.
   Each build is stamped with its commit, so this works while the version number stays the same.
+- **Install add-ons:** drop add-on zips or folders anywhere outside the Livery Manager section (or use
+  ⋯ → Install Add-ons…). Every folder with a manifest.json inside is found, you pick which folder of your
+  library they go into, and optionally they're added to Community straight away. Add-ons you already have
+  get Replace / Skip. Only .zip archives can be read. Livery drops only work in the Livery Manager section.
 - **Launch MSFS:** Microsoft Store, Steam or your own program, with fast launch; optionally pick a
   preset first. Warns before switching add-ons while MSFS is running.
 - **Backup** of your settings (presets, tags, dependencies, captions) - by hand or automatically.
