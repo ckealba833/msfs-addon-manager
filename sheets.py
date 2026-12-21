@@ -2034,6 +2034,7 @@ class InstallSheet(Sheet):
         self.H = self.H0 + self.R
         super().__init__(app, self.W, self.H, closable=True)
         self.items: list[str] = []
+        self.checking = 0                        # drops still being checked for non-livery add-ons
         self.busy = False
         cur = app.liv_sel() if app.liv_sel() in app.visible_aircraft() else "Ask me"
         self.fallback = fallback or cur
@@ -2192,6 +2193,38 @@ class InstallSheet(Sheet):
             self.set_status(f"{len(self.items)} item{'s' if len(self.items) != 1 else ''} ready to install.")
         if bad:
             self.set_status("Skipped (not a zip, folder or .ini): " + ", ".join(bad[:3]) + ("…" if len(bad) > 3 else ""))
+        new = [os.path.normpath(p) for p in paths if os.path.normpath(p) in self.items]
+        if new:
+            self._check_not_liveries(new)
+
+    def _check_not_liveries(self, paths):
+        """Aircraft, scenery and other add-ons don't belong here: they're taken off the list and offered to the
+        add-on installer instead."""
+        self.checking += 1
+
+        def done(res):
+            self.checking -= 1
+            if isinstance(res, Exception) or not res or self not in self.app.sheets:
+                return
+            for p in res:
+                if p in self.items:
+                    self.items.remove(p)
+            self._render_list()
+            names = [f"{f.title}  ({f.ctype})" for fs in res.values() for f in fs]
+            shown = "\n".join("•  " + n for n in names[:6]) + (f"\n…and {len(names) - 6} more" if len(names) > 6 else "")
+            paths_ = list(res)
+            self.set_status(f"{len(self.items)} item{'s' if len(self.items) != 1 else ''} ready to install."
+                            if self.items else "Only liveries can be installed here.")
+
+            def to_addons():
+                if not self.items:
+                    self.close()
+                self.app.open_addon_installer(paths_)
+            self.app.confirm(f"{'That is' if len(names) == 1 else 'These are'} not a livery", shown + "\n\nOnly "
+                             "liveries install here. Install " + ("it" if len(names) == 1 else "them") +
+                             " as an add-on instead, into a folder of your library?", "As Add-on", to_addons,
+                             cancel_text="Leave Out")
+        self.app.bg(lambda: core.non_livery_drops(paths), done)
 
     def remove(self, p):
         if not self.busy and p in self.items:
@@ -2241,6 +2274,10 @@ class InstallSheet(Sheet):
     # ---- install
     def start(self):
         if self.busy:
+            return
+        if self.checking:                        # still checking what was dropped: try again in a moment
+            self.set_status("Checking what you added…")
+            self.app.root.after(300, self.start)
             return
         if not self.items:
             self.set_status("Add some livery zips or folders first.")

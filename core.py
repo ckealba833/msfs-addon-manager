@@ -1306,3 +1306,42 @@ def install_addon(f: FoundAddon, dest_dir: str, progress=None) -> str:
         raise
     return target
 
+
+AIRCRAFT_FILES = ("flight_model.cfg", "systems.cfg", "engines.cfg")   # an aircraft has these; a livery never does
+
+
+def _has_aircraft_files(f: FoundAddon) -> bool:
+    try:
+        if f.is_zip:
+            pre = (f.inner + "/") if f.inner else ""
+            with zipfile.ZipFile(lp(f.source)) as z:
+                return any(n.replace("\\", "/").startswith(pre) and n.replace("\\", "/").rsplit("/", 1)[-1].lower()
+                           in AIRCRAFT_FILES for n in z.namelist())
+        for _cur, _dirs, files in os.walk(lp(f.source)):
+            if any(fn.lower() in AIRCRAFT_FILES for fn in files):
+                return True
+    except (OSError, zipfile.BadZipFile):
+        pass
+    return False
+
+
+def is_livery(f: FoundAddon) -> bool:
+    """A livery package: labelled Livery, or labelled Aircraft but with no flight model / systems (many livery
+    packages call themselves "aircraft"). Anything else - a real aircraft, scenery, a library - is not."""
+    if f.ctype == "Livery":
+        return True
+    return f.ctype == "Aircraft" and not _has_aircraft_files(f)
+
+
+def non_livery_drops(paths: list[str]) -> dict[str, list[FoundAddon]]:
+    """Dropped zips / folders that hold add-ons which aren't liveries: {path: those add-ons}."""
+    out = {}
+    for p in paths:
+        if p.lower().endswith(".ini"):
+            continue
+        found, _ = find_addons([p])
+        bad = [f for f in found if not is_livery(f)]
+        if bad:
+            out[p] = bad
+    return out
+
