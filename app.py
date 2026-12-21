@@ -12,6 +12,7 @@ from __future__ import annotations
 import ctypes
 import os
 import queue
+import sys
 import threading
 import time
 import tkinter as tk
@@ -365,6 +366,11 @@ class App(LiveryMixin):
             self.alert("Can't update from source", "Updates replace MSFS Addon Manager.exe - you're running the "
                        "app from its source files. Download the new build from GitHub instead.")
             return
+        if not core.can_replace_exe():
+            self.alert("Can't update in this folder", "MSFS Addon Manager.exe is in a folder Windows protects "
+                       f"({os.path.dirname(sys.executable)}), so it can't replace itself. Move the exe to a folder "
+                       "of your own (e.g. Documents), or download the new build from GitHub.")
+            return
         self.update_busy = True
         self.set_status("Downloading update…")
 
@@ -531,7 +537,7 @@ class App(LiveryMixin):
             known = {a.path for a in self.addons}
             for p in [p for p in self.cfg["sizes"] if p not in known]:
                 self.cfg["sizes"].pop(p, None)
-            self.save()
+            self.ui(self.save)
 
         def done(_r):
             self._sizing = False
@@ -1781,7 +1787,7 @@ class App(LiveryMixin):
                         core.forget(self.cfg, a.key)
                     except OSError as e:
                         errs.append(f"{self.caption(a)}: {e}")
-                self.save()
+                self.ui(self.save)
                 return errs
 
             def done(errs):
@@ -2933,7 +2939,7 @@ class App(LiveryMixin):
             def work():
                 core.delete_addon(self.cfg, a, self.cfg.get("community_path"))
                 core.forget(self.cfg, a.key)
-                self.save()
+                self.ui(self.save)
 
             def done(r):
                 if isinstance(r, Exception):

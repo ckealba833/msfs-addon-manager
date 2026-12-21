@@ -886,8 +886,8 @@ class ZipSource(Source):
                 continue
             name = info.filename.replace("\\", "/")
             parts = [p for p in name.split("/") if p not in ("", ".")]
-            if not parts or ".." in parts or parts[0] == "__MACOSX":
-                continue  # skip unsafe / junk entries
+            if not parts or ".." in parts or parts[0] == "__MACOSX" or any(":" in p for p in parts):
+                continue  # skip unsafe / junk entries (a ":" could be a drive letter - never valid in a name)
             self._map["/".join(parts)] = info
 
     def files(self):

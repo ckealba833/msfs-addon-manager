@@ -495,8 +495,8 @@ class LiveryMixin:
                 return False, f"Couldn't {'hide' if hide else 'show'} {liv.name}: {e}"
 
         def done(res):
-            ok, msg = res
             self.busy_hide = False
+            ok, msg = res if isinstance(res, tuple) else (False, f"Couldn't {'hide' if hide else 'show'} {liv.name}: {res}")
             if ok and record:
                 label = f"{'Hidden' if hide else 'Shown'}: {liv.name}"
                 self.undo_stack = (self.undo_stack + [(label, ("liv", liv, hide))])[-25:]
@@ -589,7 +589,7 @@ class LiveryMixin:
             return rep, lcore.tidy_package_titles(folders)    # and every package gets its clean name
 
         def done(res):
-            report, names = res
+            report, names = res if isinstance(res, tuple) else (lcore.InstallReport(errors=[str(res)]), 0)
             ok = report.installed and not report.errors
             extra = (f"\n\nCleaned up the names of {names} livery package{'s' if names != 1 else ''}."
                      if names else "")

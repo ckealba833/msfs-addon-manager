@@ -451,18 +451,18 @@ class AddonInstallSheet(Sheet):
             done_bytes, installed, errors = 0, [], []
             for f, old in todo:
                 try:
-                    if old is not None:                      # Replace: take the old copy out first
-                        if old.enabled and community:
-                            core.remove_link(os.path.join(community, old.link_name or core.link_name_for(cfg, old)))
-                            relink.add(old.key)
-                        if old.lm:
-                            raise OSError("it's a livery package - manage it in Livery Manager")
-                        core._rmtree(old.path)
-                    base = done_bytes
+                    base, last = done_bytes, [-1]
 
-                    def prog(b, base=base, f=f):
-                        app.ui(lambda: self.set_status(f"Installing {f.title}…  {int((base + b) * 100 / total)}%"))
-                    core.install_addon(f, dest, prog)
+                    def prog(b, base=base, f=f, last=last):
+                        pct = int((base + b) * 100 / total)
+                        if pct != last[0]:                   # one screen update per percent, not per chunk
+                            last[0] = pct
+                            app.ui(lambda: self.set_status(f"Installing {f.title}…  {pct}%"))
+                    if old is not None:                      # Replace (the old copy comes back if this fails)
+                        if core.replace_addon(cfg, old, f, dest, community, prog):
+                            relink.add(old.key)
+                    else:
+                        core.install_addon(f, dest, prog)
                     installed.append(f)
                 except OSError as e:
                     errors.append(f"{f.title}: {e}")

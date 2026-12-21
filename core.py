@@ -189,10 +189,18 @@ _save_lock = threading.Lock()
 
 def save_config(cfg: dict) -> None:
     with _save_lock:
+        for _ in range(5):            # the settings can change while a background job saves: try again
+            try:
+                text = json.dumps(cfg, indent=1)
+                break
+            except RuntimeError:
+                time.sleep(0.02)
+        else:
+            return
         try:
             tmp = config_path() + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, indent=1)
+                f.write(text)
             os.replace(tmp, config_path())
         except OSError:
             pass
@@ -890,7 +898,7 @@ class LiveryManagerPackage(OSError):
 
 def _not_lm(a: Addon, what: str) -> None:
     if a.lm:
-        raise LiveryManagerPackage(f"“{a.display}” belongs to MSFS Livery Manager - {what} it there")
+        raise LiveryManagerPackage(f"“{a.display}” is a livery package - {what} its liveries in Livery Manager")
 
 
 def delete_addon(cfg: dict, a: Addon, community: str) -> None:
@@ -929,8 +937,16 @@ def move_into_library(item: CommunityItem, dest_folder: str, cfg: dict) -> str:
     if os.path.exists(new):
         raise FileExistsError(f"“{item.name}” already exists in that library folder")
     if cfg.get("copy_from_community"):
-        shutil.copytree(lp(item.path), lp(new))
+        try:
+            shutil.copytree(lp(item.path), lp(new))
+        except (OSError, shutil.Error):
+            if os.path.exists(lp(new)):
+                _rmtree(new)              # a half copy is no use - the original is untouched
+            raise
         _rmtree(item.path)
+        if os.path.exists(lp(item.path)):
+            raise OSError(f"“{item.name}” was copied into your library, but some of its files in Community are in "
+                          "use - close MSFS, delete the leftover folder in Community, then add it again")
     else:
         shutil.move(lp(item.path), lp(new))
     create_link(item.path, new, cfg.get("link_type", "junction"))
@@ -941,11 +957,18 @@ def move_to_community(cfg: dict, a: Addon, community: str) -> str:
     """Take an add-on out of the library and put the real folder in Community."""
     _not_lm(a, "manage")
     dest = os.path.join(community, link_name_for(cfg, a))
-    if a.enabled:
-        remove_link(os.path.join(community, a.link_name or link_name_for(cfg, a)))
-    if os.path.lexists(dest):
+    link = os.path.join(community, a.link_name or link_name_for(cfg, a))
+    own_link = a.enabled and norm(link) == norm(dest)        # its own link is in the way: that's fine
+    if os.path.lexists(dest) and not own_link:
         raise FileExistsError(f"“{os.path.basename(dest)}” already exists in the Community folder")
-    shutil.move(lp(a.path), lp(dest))
+    if a.enabled:
+        remove_link(link)
+    try:
+        shutil.move(lp(a.path), lp(dest))
+    except OSError:
+        if a.enabled and os.path.isdir(a.path):
+            create_link(link, a.path, cfg.get("link_type", "junction"))   # put things back as they were
+        raise
     return dest
 
 
@@ -953,7 +976,7 @@ def rename_link(cfg: dict, a: Addon, new_name: str, community: str) -> None:
     """Change the name used for the add-on's link in Community (relinks it if it's on)."""
     new_name = new_name.strip()
     if a.lm and new_name != a.name:
-        raise LiveryManagerPackage("MSFS Livery Manager packages keep their own name in Community")
+        raise LiveryManagerPackage("Livery packages keep their own name in Community")
     if a.enabled and new_name and new_name != a.link_name:
         dest = community
         target = os.path.join(dest, new_name)
@@ -1211,6 +1234,8 @@ def find_addons(paths: list[str]) -> tuple[list[FoundAddon], list[str]]:
                     roots = sorted({i.filename.replace("\\", "/").rsplit("/", 1)[0] for i in infos
                                     if i.filename.replace("\\", "/").lower().endswith("/manifest.json")
                                     or i.filename.lower() == "manifest.json"}, key=len)
+                    if "manifest.json" in (r.lower() for r in roots):
+                        roots = ["manifest.json"]     # the whole zip is one add-on
                     packages = []
                     for r in roots:
                         if not any(r == q or (q and r.startswith(q + "/")) for q in packages):
@@ -1344,4 +1369,50 @@ def non_livery_drops(paths: list[str]) -> dict[str, list[FoundAddon]]:
         if bad:
             out[p] = bad
     return out
+
+
+def replace_addon(cfg: dict, old: Addon, f: FoundAddon, dest_dir: str, community: str, progress=None) -> bool:
+    """Swap an installed add-on for a new copy. The old one is only renamed aside until the new one is in
+    place, so a failed install puts it back exactly as it was. Returns whether it was in Community."""
+    _not_lm(old, "manage")
+    was_on = bool(old.enabled and community)
+    link = os.path.join(community, old.link_name or link_name_for(cfg, old)) if community else ""
+    aside = old.path + ".replacing"
+    n = 2
+    while os.path.lexists(lp(aside)):
+        aside = f"{old.path}.replacing{n}"
+        n += 1
+    if was_on:
+        remove_link(link)
+    try:
+        os.rename(lp(old.path), lp(aside))
+    except OSError:
+        if was_on:
+            create_link(link, old.path, cfg.get("link_type", "junction"))
+        raise OSError("it's in use - close MSFS and try again") from None
+    try:
+        install_addon(f, dest_dir, progress)
+    except BaseException:
+        os.rename(lp(aside), lp(old.path))                 # put the old copy back
+        if was_on:
+            create_link(link, old.path, cfg.get("link_type", "junction"))
+        raise
+    try:
+        _rmtree(aside)
+    except OSError:
+        pass
+    return was_on
+
+
+def can_replace_exe() -> bool:
+    """Whether the folder holding the running exe can be written to (not e.g. Program Files)."""
+    folder = os.path.dirname(sys.executable)
+    probe = os.path.join(folder, f".{APP_NAME}-write-test")
+    try:
+        with open(probe, "w") as fh:
+            fh.write("x")
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
 
