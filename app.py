@@ -1623,12 +1623,16 @@ class App(LiveryMixin):
         self.c.delete("dragghost")
         _, H = self.size()
         over = self._drag_over_target()
-        tx = self._bay_x(d["to_sim"])
-        top = self.top_h + s(8)
-        zone = k.photo(("dropzone", self.bay_w, H - top, over),
-                       lambda: rounded(self.bay_w, H - top - s(8), s(6), (*(AMBER if over else ACCENT), 22 if over else 10),
+        # the outline sits outside the bay (in the margin / half the gap) so it never covers the bay's
+        # title, lamp or numbers
+        pad = s(BAY_GUTTER) // 2 - s(1)
+        tx = self._bay_x(d["to_sim"]) - pad
+        zw = self.bay_w + 2 * pad
+        top = self.content_top - s(8)
+        zone = k.photo(("dropzone", zw, H - top, over),
+                       lambda: rounded(zw, H - top - s(6), s(6), (*(AMBER if over else ACCENT), 22 if over else 10),
                                        (*(AMBER if over else ACCENT), 255), bw=s(2)), slot="dropzone")
-        self.c.create_image(tx, top, anchor="nw", image=zone, tags=("dragghost",))
+        self.c.create_image(tx, top, anchor="nw", image=zone, tags=("dragghost", "dropzone"))
         gw = min(self.bay_w, s(340))
         ghost = k.photo(("ghost", gw), lambda: rounded(gw, s(44), s(6), (37, 41, 48, 240), (*ACCENT, 255)),
                         slot="ghost")
@@ -1643,6 +1647,7 @@ class App(LiveryMixin):
         self.c.create_text(gx + gw - s(14), gy + s(22), anchor="e", text=arrow, font=k.font(11.5),
                            fill=rgb_hex(AMBER) if over else TEXT3, tags=("dragghost",))
         self.c.tag_raise("dragghost")
+        self.c.tag_lower("dropzone", "grid")     # under the rows: only the outline around the bay shows
 
     def drag_release(self, x, y):
         d = self._drag
