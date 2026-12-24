@@ -443,7 +443,7 @@ class LiveryMixin:
         _, nx, nw = cols[0]
         nf = k.font(13, kind="semibold")
         self.c.create_text(nx, cy - s(8), anchor="w", text=k.truncate(liv.name, nf, s(nw - 12)),
-                           fill="#C9C9D1" if liv.hidden else TEXT, font=nf, tags=tags)
+                           fill="#B9C0CA" if liv.hidden else TEXT, font=nf, tags=tags)
         shown = {t for t, _x, _w in cols}
         sub = [liv.aircraft]
         if "Variant" not in shown and liv.variant:

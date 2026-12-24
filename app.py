@@ -33,6 +33,7 @@ SIDEBAR_W = 252
 CARD_MIN, CARD_EXTRA, CARD_GAP = 250, 152, 18     # cards stretch to fill the row
 TILE_MIN, TILE_GAP = 184, 14
 ROW_H = 44
+BAY_H, BAY_HEAD, BAY_GUTTER = 52, 48, 72
 INSP_W = 320          # details panel on the right (unscaled)
 INSP_MIN_LIST = 560   # the panel only opens when the list keeps at least this much room
 NAME_MIN = 240            # the list never squeezes an add-on's name below this
@@ -80,7 +81,7 @@ class Menu:
         yy = y + s(6)
         for e, rh in rows:
             if e is None:
-                self.c.create_line(x + s(14), yy + s(5), x + s(width - 14), yy + s(5), fill="#46464B",
+                self.c.create_line(x + s(14), yy + s(5), x + s(width - 14), yy + s(5), fill="#2A2E35",
                                    tags=(self.tag, "pop"))
             elif len(e) > 2 and e[2] == "header":
                 self.c.create_text(x + s(16), yy + s(14), anchor="w", text=e[0].upper(), fill=TEXT3,
@@ -92,7 +93,7 @@ class Menu:
                            font=self.kit.font(13), command=lambda c=cmd: (self.close(), c and c()),
                            tags=(self.tag, "pop"))
                 if style == "danger":
-                    self.c.itemconfigure(b.text_item, fill="#FF6961")
+                    self.c.itemconfigure(b.text_item, fill="#FF9A80")
                 if isinstance(style, tuple) and style[0] == "check" and style[1]:
                     ic = self.kit.photo(("ico", "check", 14, ACCENT), lambda: icon("check", s(14), ACCENT))
                     self.c.create_image(x + s(width - 26), yy + s(rh / 2 - 1), image=ic, tags=(self.tag, "pop"))
@@ -117,12 +118,12 @@ class App(LiveryMixin):
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.update_file: str | None = None      # a downloaded update, installed when the app closes
         self.update_busy = False
-        self.root.configure(bg="#1C1C1E")
+        self.root.configure(bg="#16181C")
         try:
             self.root.iconbitmap(resource_path("icon.ico"))
         except Exception:  # noqa: BLE001
             pass
-        self.c = tk.Canvas(self.root, highlightthickness=0, bd=0, bg="#1C1C1E")
+        self.c = tk.Canvas(self.root, highlightthickness=0, bd=0, bg="#16181C")
         self.c.pack(fill="both", expand=True)
         self.kit = UIKit(self.root, self.c)
         dpi = self._window_dpi()
@@ -662,7 +663,7 @@ class App(LiveryMixin):
         self.c.delete("main")
         self.c.delete("pop")
         self.top_h = self.kit.s(150 if self.view != DEPS else 104)
-        if self.is_addon_view() and self.cfg.get("view") == "list":
+        if self.is_addon_view() and self.eff_view() == "list":
             self.top_h += self.kit.s(30)
         W, _ = self.size()
         full = W - self.gx - self.kit.s(24)
@@ -818,7 +819,7 @@ class App(LiveryMixin):
         self.side_bottom = y0 + s(h) - s(112)
         self._render_side_list()
         by = self.side_bottom + s(8)
-        self.c.create_line(x0 + s(16), by, x0 + s(w - 16), by, fill="#38383C", tags=("main", "chrome"))
+        self.c.create_line(x0 + s(16), by, x0 + s(w - 16), by, fill="#2A2E35", tags=("main", "chrome"))
         Button(k, x0 + s(8), by + s(8), w - 16, 30, "Settings", "row", icon_name="gear", align="left",
                radius=8, font=k.font(13), command=self.open_settings, tags=("main", "chrome"))
         self.status_w = s(w - 34)
@@ -956,7 +957,7 @@ class App(LiveryMixin):
         s, k = self.kit.s, self.kit
         f = k.font(12)
         x = x_right - s(12) - (0 if right[0] == right[1] else f.measure(str(right[1])) + s(10))
-        col = "#FFFFFF" if selected else "#7CE495"
+        col = "#FFFFFF" if selected else "#3DD68C"
         self.c.create_text(x, y + s(15), anchor="e", text=str(right[0]), fill=col, font=k.font(12, kind="semibold"),
                            tags=tags)
         tw = k.font(12, kind="semibold").measure(str(right[0]))
@@ -1031,7 +1032,7 @@ class App(LiveryMixin):
         T = ("main", "chrome")
         self.c.create_image(x0, 0, anchor="nw", image=self.strip_photo, tags=T)
         line_end = self.gx + self.gw + s(8) if getattr(self, "insp", None) else W   # stops at the details panel
-        self.c.create_line(x0, self.top_h - 1, line_end, self.top_h - 1, fill="#333337", tags=T)
+        self.c.create_line(x0, self.top_h - 1, line_end, self.top_h - 1, fill="#22262C", tags=T)
         self.count_item = self.c.create_text(self.gx, s(66), anchor="nw", text="", fill=TEXT2, font=k.font(13),
                                              tags=T)
         bx = W - s(24) - s(170)
@@ -1044,11 +1045,12 @@ class App(LiveryMixin):
         Button(k, bx, s(28), 36, 36, "", "glass", icon_name="refresh", command=lambda: self.refresh(full=True),
                tags=T)
         if self.is_addon_view():
-            bx -= s(110)
-            cont = k.photo(("seg", 102, 36), lambda: rounded(s(102), s(36), s(10), (255, 255, 255, 16),
+            bx -= s(142)
+            cont = k.photo(("seg", 134, 36), lambda: rounded(s(134), s(36), s(10), (255, 255, 255, 16),
                                                               (255, 255, 255, 26)))
             self.c.create_image(bx, s(28), anchor="nw", image=cont, tags=T)
-            for i, (mode, ic) in enumerate((("grid", "grid"), ("list", "list"), ("gallery", "layers"))):
+            for i, (mode, ic) in enumerate((("bays", "bays"), ("grid", "grid"), ("list", "list"),
+                                            ("gallery", "layers"))):
                 Button(k, bx + s(4 + i * 32), s(32), 30, 28, "", "chip_on" if self.cfg.get("view") == mode
                        else "chip", icon_name=ic, icon_size=14, radius=7,
                        command=lambda m=mode: self.set_layout(m), tags=T)
@@ -1087,7 +1089,7 @@ class App(LiveryMixin):
             self._build_community_bar()
         elif self.view != DEPS:
             self._build_filter_bar()
-        if self.is_addon_view() and self.cfg.get("view") == "list":
+        if self.is_addon_view() and self.eff_view() == "list":
             self._build_list_header()
 
     def _chip_row(self, x, y, values, current, pick):
@@ -1283,6 +1285,14 @@ class App(LiveryMixin):
         self.save()
         self.rebuild()
 
+    def eff_view(self):
+        """The add-on layout actually drawn: Two bays falls back to the list where one bay would be empty
+        by definition (In / Not in Community views) and while picking for a preset or dependency."""
+        v = self.cfg.get("view", "bays")
+        if v == "bays" and (self.pick or self.view in (ON, OFF)):
+            return "list"
+        return v
+
     def set_layout(self, mode):
         self.cfg["view"] = mode
         self.save()
@@ -1336,7 +1346,7 @@ class App(LiveryMixin):
                 count_txt += "  ·  unlinked from Community"
         else:
             self.items = self.view_addons()
-            self.kind = self.cfg.get("view", "grid")
+            self.kind = self.eff_view()
             total = len(self.addons)
             on = sum(a.enabled for a in self.items)
             count_txt = f"{len(self.items)} add-ons  ·  {on} in Community  ·  {len(self.items) - on} not" + \
@@ -1363,6 +1373,9 @@ class App(LiveryMixin):
                 self.th = int((self.cw - 16) * 0.5625)
                 self.ch = self.th + 74
             self.item_h = s(self.ch) + self.gap
+        elif self.kind == "bays":
+            self._bays_positions()
+            return
         else:
             self.cols, self.gap = 1, 0
             self.item_h = s(ROW_H) + s(6) if self.kind != "deps" else s(62)
@@ -1401,6 +1414,7 @@ class App(LiveryMixin):
             self._restack()
             return
         draw = {"grid": self._card, "gallery": self._tile, "list": self._row, "community": self._comm_row,
+                "bays": self._bay_row,
                 "deps": self._deps_row, "livery": self._liv_card,
                 "livery_list": self._liv_row}[self.kind]
         if self.kind == "list":
@@ -1412,8 +1426,12 @@ class App(LiveryMixin):
             yy = self.content_top + y - self.scroll_y
             if isinstance(it, tuple) and it and it[0] == "hdr":
                 self._group_header(it, yy)
+            elif isinstance(it, tuple) and it and it[0] == "bay":
+                self._bay_header(it, x, yy)
             else:
                 draw(it, x, yy)
+        if self.kind == "bays":
+            self._bay_gutter()
         self._restack()
 
     def _group_header(self, hdr, y):
@@ -1435,7 +1453,7 @@ class App(LiveryMixin):
         hint = "MSFS loads these" if on else "Not loaded by MSFS"
         self.c.create_text(bb[2] + s(10), cy, anchor="w", text=f"{n}   ·   {hint}", fill=TEXT3, font=k.font(12),
                            tags=tags)
-        self.c.create_line(self.gx, y + s(38), self.gx + self.gw, y + s(38), fill="#2E5E3A" if on else "#38383C",
+        self.c.create_line(self.gx, y + s(38), self.gx + self.gw, y + s(38), fill="#245C42" if on else "#2A2E35",
                            tags=tags)
         hit = self.c.create_rectangle(self.gx, y, self.gx + self.gw, y + s(36), outline="", fill="", tags=tags)
         for it in self.c.find_withtag(tags[1]):
@@ -1443,6 +1461,140 @@ class App(LiveryMixin):
         self.c.tag_bind(tags[1], "<Enter>", lambda e: self.c.configure(cursor="hand2"))
         self.c.tag_bind(tags[1], "<Leave>", lambda e: self.c.configure(cursor=""))
         self.c.tag_lower(hit, t)
+
+    # ---- Two bays: Library (not in the sim) | move buttons | In the sim (Community)
+    def _bays_positions(self):
+        s = self.kit.s
+        g = s(BAY_GUTTER)
+        self.bay_w = (self.gw - g) // 2
+        self.cols, self.gap = 1, 0
+        self.item_h = s(BAY_H) + s(4)
+        left = [a for a in self.items if not a.enabled]
+        right = [a for a in self.items if a.enabled]
+        xr = self.gx + self.bay_w + g
+        self.pos = []
+        hh = s(BAY_HEAD)
+        for items, x, label in ((left, self.gx, "Library"), (right, xr, "In the sim")):
+            self.pos.append((("bay", label, items), x, 0))
+            for i, a in enumerate(items):
+                self.pos.append((a, x, hh + i * self.item_h))
+        self.content_h = hh + max(len(left), len(right), 1) * self.item_h + s(20)
+        self._clamp_scroll()
+        self.render_visible()
+
+    def _bay_header(self, hdr, x, y):
+        s, k = self.kit.s, self.kit
+        _, label, items = hdr
+        tags = ("grid",)
+        sim = label == "In the sim"
+        cy = y + s(18)
+        tx = x + s(4)
+        if sim:
+            lamp = k.photo(("lamp", True), lambda: rounded(s(10), s(10), s(2), (*GREEN, 255)))
+            self.c.create_image(tx, cy, anchor="w", image=lamp, tags=tags)
+            tx += s(18)
+        t = self.c.create_text(tx, cy, anchor="w", text=label, fill=TEXT, font=k.font(15, kind="semibold"), tags=tags)
+        bb = self.c.bbox(t)
+        self.c.create_text(bb[2] + s(10), cy, anchor="w", text="Community" if sim else "not in the sim",
+                           fill=TEXT3, font=k.font(12.5), tags=tags)
+        size = core.human_size(sum(self.size_of(a) or 0 for a in items))
+        self.c.create_text(x + self.bay_w - s(4), cy, anchor="e", text=f"{len(items)}  ·  {size}", fill=TEXT2,
+                           font=k.font(12.5), tags=tags)
+        self.c.create_line(x, y + s(BAY_HEAD - 10), x + self.bay_w, y + s(BAY_HEAD - 10), fill="#2A2E35", tags=tags)
+        if not items:
+            msg = "Everything is in the sim" if not sim else "Nothing in the sim yet: select add-ons on the left " \
+                                                             "and press  →"
+            if not self.addons:
+                msg = ""
+            self.c.create_text(x + self.bay_w / 2, y + s(BAY_HEAD + 40), anchor="center", text=msg, fill=TEXT3,
+                               font=k.font(12.5), width=self.bay_w - s(40), justify="center", tags=tags)
+
+    def _bay_row(self, a, x, y):
+        s, k = self.kit.s, self.kit
+        tag, hit = k.tag("row"), k.tag("hit")
+        tags = ("grid", tag)
+        w = self.bay_w
+        on = a.enabled
+        bg, normal = self.panel(x, y, w / k.scale, BAY_H, 6, tags + (hit,), 12, 24, (8, 40, 3), slot="baybg")
+        hover = k.photo(("glass", w, BAY_H, "hover"), lambda: glass(w, s(BAY_H), s(6), 28, 60)[0], slot="bayhover")
+        k.bind(tag, "<Enter>", lambda e: self.c.itemconfigure(bg, image=hover))
+        k.bind(tag, "<Leave>", lambda e: self.c.itemconfigure(bg, image=normal))
+        if a.key in self.sel:
+            edge = k.photo(("bayedge", w), lambda: rounded(w, s(BAY_H), s(6), (27, 42, 61, 255), (*ACCENT, 255)),
+                           slot="bayedge")
+            self.c.create_image(x, y, anchor="nw", image=edge, tags=tags + (hit,))
+        self._marks(a, x, y, w, s(BAY_H), s(6), tags + (hit,))
+        cy = y + s(BAY_H) / 2
+        warn = a.key in self.problems
+        col = RED if warn else GREEN
+
+        def lamp_img():
+            if on or warn:
+                return rounded(s(10), s(10), s(2), (*col, 255))
+            return rounded(s(10), s(10), s(2), (0, 0, 0, 0), (141, 150, 163, 255), bw=2)
+        lamp = k.photo(("lamp", on, warn), lamp_img)
+        self.c.create_image(x + s(16), cy, anchor="w", image=lamp, tags=tags + (hit,))
+        size_txt = core.human_size(self.size_of(a))
+        sf = k.font(12)
+        right = x + w - s(44)
+        sw = sf.measure(size_txt)
+        self.c.create_text(right - s(6), cy, anchor="e", text=size_txt, fill=TEXT2, font=sf, tags=tags + (hit,))
+        nx = x + s(38)
+        room = right - s(18) - sw - nx
+        nf = k.font(13.5, kind="semibold")
+        self.c.create_text(nx, cy - s(8), anchor="w", text=k.truncate(self.caption(a), nf, room), fill=TEXT,
+                           font=nf, tags=tags + (hit,))
+        parts = [a.creator or a.name, a.ctype]
+        parts += [t for t, f in (("Always on", self.m(a).get("persistent")), ("Never", self.m(a).get("never")),
+                                 ("Same name", a.duplicate), ("Livery package", a.lm)) if f]
+        sub_col = TEXT3
+        if warn:
+            parts = ["Needs " + ", ".join(self.dep_name(d) for d, _ in self.problems[a.key])]
+            sub_col = "#FF9A80"
+        self.c.create_text(nx, cy + s(10), anchor="w", text=k.truncate("  ·  ".join(p for p in parts if p),
+                                                                        k.font(11.5), room),
+                           fill=sub_col, font=k.font(11.5), tags=tags + (hit,))
+        Button(k, x + w - s(38), cy - s(14), 30, 28, "", "plain", icon_name="more", icon_size=14,
+               command=lambda: self.addon_menu(a, x + w - s(8), cy + s(16)), tags=tags)
+        # in the bays a click selects (moving is the main job); details stay in the ⋯ menu
+        k.bind(hit, "<ButtonRelease-1>", lambda e: self.toggle_sel(a.key))
+        k.bind(hit, "<Control-ButtonRelease-1>", lambda e: self.toggle_sel(a.key))
+        k.bind(hit, "<Shift-ButtonRelease-1>", lambda e: self.select_range(a.key))
+        k.bind(hit, "<Button-3>", lambda e: self.context_menu(a, e))
+        k.bind(hit, "<Enter>", lambda e: self.c.configure(cursor="hand2"))
+        k.bind(hit, "<Leave>", lambda e: self.c.configure(cursor=""))
+
+    def bay_counts(self):
+        sel = [self.by_key[k_] for k_ in self.sel if k_ in self.by_key]
+        return [a for a in sel if not a.enabled], [a for a in sel if a.enabled]
+
+    def bay_move(self, to_sim: bool):
+        to_on, to_off = self.bay_counts()
+        keys = {a.key for a in (to_on if to_sim else to_off)}
+        if not keys:
+            return
+        self.sel -= keys
+        if to_sim:
+            self.change(keys, set(), explicit=keys)
+        else:
+            self.change(set(), keys, explicit=keys)
+
+    def _bay_gutter(self):
+        s, k = self.kit.s, self.kit
+        _, H = self.size()
+        gx = self.gx + self.bay_w + (s(BAY_GUTTER) - s(44)) // 2
+        cy = self.content_top + (H - self.content_top) // 2
+        to_on, to_off = self.bay_counts()
+        tags = ("grid", "gutter")
+        b1 = Button(k, gx, cy - s(56), 44, 44, "", "primary" if to_on else "glass", icon_name="arrow_right",
+                    icon_size=18, command=lambda: self.bay_move(True), tags=tags)
+        b1.set_enabled(bool(to_on))
+        n = len(to_on) + len(to_off)
+        self.c.create_text(gx + s(22), cy, anchor="center", text=str(n) if n else "", fill=rgb_hex(ACCENT),
+                           font=k.font(12, kind="semibold"), tags=tags)
+        b2 = Button(k, gx, cy + s(12), 44, 44, "", "primary" if to_off else "glass", icon_name="arrow_left",
+                    icon_size=18, command=lambda: self.bay_move(False), tags=tags)
+        b2.set_enabled(bool(to_off))
 
     def toggle_group(self, label):
         self.folded_groups.symmetric_difference_update({label})
@@ -2028,7 +2180,7 @@ class App(LiveryMixin):
             lf = k.font(12, kind="semibold")
             self.c.create_text(x + s(68), by + s(15), anchor="w",
                                text=k.truncate(IN_C if a.enabled else OUT_C, lf, s(cw - 68 - 90)),
-                               fill="#7CE495" if a.enabled else TEXT3, font=lf, tags=tags + (hit,))
+                               fill="#3DD68C" if a.enabled else TEXT3, font=lf, tags=tags + (hit,))
             Button(k, x + s(cw - 12 - 34 - 6 - 34), by, 34, 30, "", "glass", icon_name="folder", icon_size=14,
                    command=lambda: open_in_explorer(a.path), tags=tags)
             Button(k, x + s(cw - 12 - 34), by, 34, 30, "", "glass", icon_name="more", icon_size=14,
@@ -2062,7 +2214,7 @@ class App(LiveryMixin):
         self._addon_switch(a, x + s(10), y + s(th + 38), tags)
         if not self.pick:
             self.c.create_text(x + s(64), y + s(th + 52), anchor="w", text=IN_C if a.enabled else a.ctype,
-                               fill="#7CE495" if a.enabled else TEXT3, font=k.font(11), tags=tags + (hit,))
+                               fill="#3DD68C" if a.enabled else TEXT3, font=k.font(11), tags=tags + (hit,))
         self._hit(hit, a)
 
     def list_columns(self):
@@ -2124,7 +2276,7 @@ class App(LiveryMixin):
         tagw = sum(int(k.font(10.5, kind="semibold").measure(t)) + s(20) for t in self.tags_of(a))
         name_max = full - min(tagw + s(8), full * 0.35) if tagw else full
         tx = self.c.create_text(nx, cy - s(7), anchor="w", text=k.truncate(name, nf, name_max),
-                                fill=TEXT if a.enabled or self.pick else "#C9C9D1", font=nf, tags=tags + (hit,))
+                                fill=TEXT if a.enabled or self.pick else "#B9C0CA", font=nf, tags=tags + (hit,))
         bb = self.c.bbox(tx)
         self._tag_dots(a, bb[2] + s(8), cy - s(16), nx + full, tags + (hit,))
         sub = a.creator or a.name
@@ -2783,7 +2935,7 @@ class App(LiveryMixin):
         Toggle(k, cx + s(10), cy + s(9), a.enabled, lambda v: self.switch(a, v), tags=T)
         lf = k.font(13, kind="semibold")
         self.c.create_text(cx + s(66), cy + s(23), anchor="w", text=IN_C if a.enabled else OUT_C,
-                           fill="#7CE495" if a.enabled else TEXT2, font=lf, tags=T)
+                           fill="#3DD68C" if a.enabled else TEXT2, font=lf, tags=T)
         cy += s(60)
         m = self.m(a)
         facts = [("Type", a.ctype), ("Built for", f"MSFS {a.build}"), ("Version", a.version or "-"),
@@ -2817,7 +2969,7 @@ class App(LiveryMixin):
             missing = ", ".join(self.dep_name(d) for d, _ in self.problems[a.key])
             if cy + s(40) < bottom:
                 self.c.create_text(cx, cy + s(4), anchor="nw", text=k.truncate("⚠ Missing: " + missing, f, s(inner), 2),
-                                   fill="#FFC26B", font=f, width=s(inner), tags=T)
+                                   fill="#FFC75A", font=f, width=s(inner), tags=T)
         by = y + s(ph) - s(48)
         bf = k.font(12.5, kind="semibold")
         Button(k, cx, by, 104, 32, "Folder", "glass", icon_name="folder", icon_size=14, font=bf, radius=9,

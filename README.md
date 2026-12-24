@@ -48,6 +48,9 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 
 ### Add-ons
 
+- **Two bays (default view):** your library on the left, what's in the sim (Community) on the right.
+  Click add-ons to select them (Ctrl/Shift for more), then press **→** to put them in the sim or **←** to
+  take them out. Grid, list and gallery views are still in the layout switch at the top.
 - **Built for:** each add-on shows whether it was built for MSFS 2024 or is an MSFS 2020 package
   running in compatibility (read from its manifest.json), with a matching filter.
 - **ADDONS: Folders or Types:** the sidebar lists your add-ons either by your own folders or by type
@@ -124,7 +127,7 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 | `core.py` | Library scan, links, switching rules, presets, launch, backup (no UI) |
 | `livery_core.py` | The livery engine (from MSFS Livery Manager, no UI) |
 | `liveries.py` | The Liveries section, cards, hide/delete/organise, drag & drop |
-| `kit.py` | The glass UI kit (same look as MSFS Livery Manager) |
+| `kit.py` | The UI kit: the Flight deck look (matte panels, hairlines, amber actions, status lamps) |
 | `app.py` | The main window |
 | `sheets.py` | Dialogs: details, settings, presets, tags, launch, welcome |
 | `.github/workflows/build.yml` | Builds the one-file `.exe` on Windows in GitHub's cloud and publishes it |

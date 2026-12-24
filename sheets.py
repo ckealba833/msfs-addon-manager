@@ -75,7 +75,7 @@ class ListArea:
             bar_h = max(24, self.h * frac)
             pos = self.off / max(1, self.count * self.row_h + 8 - self.h) * (self.h - bar_h)
             sh.c.create_line(sh.X(self.x + self.w - 6), sh.Y(self.y + 4 + pos), sh.X(self.x + self.w - 6),
-                             sh.Y(self.y + pos + bar_h - 4), fill="#6A6A72", width=sh.kit.s(3), capstyle="round",
+                             sh.Y(self.y + pos + bar_h - 4), fill="#6B7380", width=sh.kit.s(3), capstyle="round",
                              tags=(*(sh.T() if hasattr(sh, "T") else (sh.tag,)), self.tag))
 
     def wheel(self, delta):
@@ -273,7 +273,7 @@ class AddonInstallSheet(Sheet):
                 TEXT3 if self.dest else rgb_hex(ORANGE))
         Button(k, self.X(W - 44 - 116), self.Y(gy + 11), 116, 30, "Choose…", "glass", radius=9,
                font=k.font(12.5, kind="semibold"), command=self.choose_dest, tags=self.T())
-        self.c.create_line(self.X(44), self.Y(gy + 54), self.X(W - 44), self.Y(gy + 54), fill="#45454A",
+        self.c.create_line(self.X(44), self.Y(gy + 54), self.X(W - 44), self.Y(gy + 54), fill="#2A2E35",
                            tags=self.T())
         self._t(44, gy + 54 + 9, "Add to Community after installing", 13, TEXT, kind="semibold")
         self._t(44, gy + 54 + 29, "Off: they're installed but stay out of the sim until you add them", 11.5, TEXT3)
@@ -300,7 +300,7 @@ class AddonInstallSheet(Sheet):
         k, W = self.kit, self.W
         have = self._existing(f)
         if i:
-            self.c.create_line(self.X(44), self.Y(y - 2), self.X(W - 44), self.Y(y - 2), fill="#45454A",
+            self.c.create_line(self.X(44), self.Y(y - 2), self.X(W - 44), self.Y(y - 2), fill="#2A2E35",
                                tags=self.T() + tags)
         f1, f2 = k.font(13, kind="semibold"), k.font(11)
         self.c.create_text(self.X(44), self.Y(y + 6), anchor="nw", fill=TEXT, font=f1, tags=self.T() + tags,
@@ -579,7 +579,7 @@ class WelcomeSheet(Sheet):
         self.c.create_image(self.X(x), self.Y(y), anchor="nw", image=img, tags=self.T())
 
     def line(self, y):
-        self.c.create_line(self.X(44), self.Y(y), self.X(self.W - 44), self.Y(y), fill="#45454A", tags=self.T())
+        self.c.create_line(self.X(44), self.Y(y), self.X(self.W - 44), self.Y(y), fill="#2A2E35", tags=self.T())
 
     def seg(self, x, y, w, opts, cur, pick):
         s = self.kit.s
@@ -1029,7 +1029,7 @@ class AddonSheet(Sheet):
             if gone:
                 warn.append("Needs " + ", ".join(gone) + " - not installed.")
         if warn:
-            self.text(x2, 140, k.truncate("  ".join(warn), k.font(11), s(W - x2 - 28)), 11, "#FF9F0A")
+            self.text(x2, 140, k.truncate("  ".join(warn), k.font(11), s(W - x2 - 28)), 11, "#FFB020")
 
         y = 166
         self.section(28, y, "Name shown")
@@ -1132,7 +1132,7 @@ class AddonSheet(Sheet):
             cx = 28 + i * cw + 16
             if i:
                 self.c.create_line(self.X(28 + i * cw), self.Y(y + 12), self.X(28 + i * cw), self.Y(y + 92),
-                                   fill="#45454A", tags=(self.tag, T))
+                                   fill="#2A2E35", tags=(self.tag, T))
             self.text_t(cx, y + 12, title)
             self.c.create_text(self.X(cx), self.Y(y + 30), anchor="nw",
                                text=self.kit.truncate(names(keys) if keys else hint, self.kit.font(12),
@@ -1664,7 +1664,7 @@ class SettingsSheet(Sheet):
                 ("hide_empty_folders", "Hide empty folders", "Don't list library folders that hold no add-ons"))
         for i, (key, label, detail) in enumerate(rows):
             if i:
-                self.c.create_line(self.X(44), self.Y(y + i * 54), self.X(W - 44), self.Y(y + i * 54), fill="#45454A",
+                self.c.create_line(self.X(44), self.Y(y + i * 54), self.X(W - 44), self.Y(y + i * 54), fill="#2A2E35",
                                    tags=self.T())
             self.switch(44, y + i * 54 + 9, W - 88, key, label, detail)
         self.btn(28, self.H - 58, 170, "Run Setup Again…", self._rerun_setup)
@@ -1710,7 +1710,7 @@ class SettingsSheet(Sheet):
             def row(i, x, ry, tags):
                 r = roots[i]
                 if i:
-                    self.c.create_line(self.X(44), self.Y(ry - 2), self.X(W - 44), self.Y(ry - 2), fill="#45454A",
+                    self.c.create_line(self.X(44), self.Y(ry - 2), self.X(W - 44), self.Y(ry - 2), fill="#2A2E35",
                                        tags=self.T() + tags)
                 cap = self.app.cfg["root_captions"].get(r) or os.path.basename(r.rstrip("\\/")) or r
                 f1, f2 = self.kit.font(13, kind="semibold"), self.kit.font(11)
@@ -1754,7 +1754,7 @@ class SettingsSheet(Sheet):
                self._set_separate_v, tags=self.T())
         for i, row in enumerate(rows, start=1):
             ry = y + R * i
-            self.c.create_line(self.X(44), self.Y(ry), self.X(W - 44), self.Y(ry), fill="#45454A", tags=self.T())
+            self.c.create_line(self.X(44), self.Y(ry), self.X(W - 44), self.Y(ry), fill="#2A2E35", tags=self.T())
             self.txt(44, ry + 9, f"{lcore.developer_name(row)} liveries" if row else "All liveries", 13,
                      kind="semibold")
             self.txt(44, ry + 29, self._dest_label(row, W - 56 - 32 - 200), 11.5, TEXT3)
@@ -1857,7 +1857,7 @@ class SettingsSheet(Sheet):
             Button(k, self.X(W - 28 - 12 - 60), self.Y(ry + (row_h - 26) / 2), 60, 26, "Reset", "plain",
                    font=k.font(12), command=lambda n=name: self._reset_folder(n), tags=self.T())
             if i < rows - 1:
-                self.c.create_line(self.X(44), self.Y(ry + row_h), self.X(W - 44), self.Y(ry + row_h), fill="#45454A",
+                self.c.create_line(self.X(44), self.Y(ry + row_h), self.X(W - 44), self.Y(ry + row_h), fill="#2A2E35",
                                    tags=self.T())
 
     def _set_liv_dev(self, dev):
@@ -1903,7 +1903,7 @@ class SettingsSheet(Sheet):
                 ("close_after_launch", "Close Addon Manager after launch", ""))
         for i, (key, label, detail) in enumerate(rows):
             if i:
-                self.c.create_line(self.X(44), self.Y(y + i * 54), self.X(W - 44), self.Y(y + i * 54), fill="#45454A",
+                self.c.create_line(self.X(44), self.Y(y + i * 54), self.X(W - 44), self.Y(y + i * 54), fill="#2A2E35",
                                    tags=self.T())
             self.switch(44, y + i * 54 + 9, W - 88, key, label, detail)
 

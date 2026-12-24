@@ -28,7 +28,7 @@ import zipfile
 from dataclasses import dataclass, field
 
 APP_NAME = "MSFS Addon Manager"
-APP_VERSION = "1.0"
+APP_VERSION = "1.1"
 APP_AUTHOR = "Ridgeback"
 
 IS_WINDOWS = os.name == "nt"
@@ -117,11 +117,12 @@ DEFAULT_CONFIG = {
     "auto_disable_deps": True,    # turn dependencies off again when nothing enabled needs them
     "warn_sim_running": True,
     "close_after_launch": False,
-    "view": "list",
+    "view": "bays",
     "side_collapsed": [],
     "livery_view": "grid",
     "liveries_unlinked": [],      # livery packages (folder names, lower case) kept out of Community on purpose        # liveries: "grid" (cards) or "list"         # sidebar sections folded shut               # list | grid | gallery
     "layout_v2": False,           # list view became the default (moves older settings over once)
+    "layout_v3": False,           # 1.1: Two bays became the default view (once)
     "clean_saved": None,          # Clean Community: the add-ons to put back on Restore (None = not cleaned)
     "auto_refresh": True,         # rescan when folders change in Explorer
     "sidebar_mode": "folders",    # the sidebar lists add-ons by "folders" or by "types" (never both)
@@ -175,6 +176,8 @@ def load_config() -> dict:
         pass
     if not cfg.get("layout_v2"):
         cfg["view"], cfg["layout_v2"] = "list", True
+    if not cfg.get("layout_v3"):
+        cfg["view"], cfg["layout_v3"] = "bays", True
     for k in ("presets", "addons", "tags", "sizes", "root_captions", "folder_colors", "preset_folders",
               "preset_lists", "install_paths", "folder_overrides"):
         if not isinstance(cfg.get(k), dict):

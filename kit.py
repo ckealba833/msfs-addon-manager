@@ -19,21 +19,29 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageTk
 IS_WINDOWS = os.name == "nt"
 
 # ======================================================================
-# Design tokens (Apple dark-mode inspired)
+# Design tokens - "Flight deck": matte panels, hairlines, amber for actions, lamps for status
 # ======================================================================
-TEXT = "#F5F5F7"
-TEXT2 = "#A1A1AC"
-TEXT3 = "#6E6E7A"
-ACCENT = (10, 132, 255)
-GREEN = (48, 209, 88)
+TEXT = "#E6E9EE"
+TEXT2 = "#B9C0CA"
+TEXT3 = "#8D96A3"
+ACCENT = (90, 169, 255)    # selection
+AMBER = (255, 176, 32)     # actions
+GREEN = (61, 214, 140)     # in the sim
 WHITE = (255, 255, 255)
+HULL = (15, 17, 20)
+PANEL = (22, 24, 28)
+HOVER = (30, 33, 39)
+HOVER2 = (37, 41, 48)
+RAISED = (31, 34, 40)
+HAIRLINE = (42, 46, 53)
+ORANGE = (255, 176, 32)
+RED = (255, 107, 74)
+BLUE_TEXT = (90, 169, 255)
+CORNER = 6                 # largest corner radius, unscaled
+_SCALE = [1.0]             # set by UIKit, so corner caps follow DPI
 
 SS = 3                     # supersampling for smooth shapes
-ORANGE = (255, 159, 10)
-RED = (255, 69, 58)
-BLUE_TEXT = (100, 170, 255)
-
-SS = 3                     # supersampling for smooth shapes
+TEXT_RGB = (230, 233, 238)
 
 
 def rgb_hex(c):
@@ -103,22 +111,15 @@ def open_in_explorer(path: str) -> None:
 # ======================================================================
 
 def make_wallpaper(w=1600, h=1000) -> Image.Image:
-    """Plain dark-gray backdrop with a barely-there top light so the glass still reads."""
-    sw, sh = 320, 200
-    im = Image.new("RGB", (sw, sh), (24, 24, 26))
-    glow = Image.new("L", (sw, sh), 0)
-    ImageDraw.Draw(glow).ellipse((-sw * 0.3, -sh * 0.9, sw * 1.3, sh * 0.7), fill=255)
-    glow = glow.filter(ImageFilter.GaussianBlur(50))
-    im = Image.composite(Image.new("RGB", (sw, sh), (34, 34, 37)), im, glow)
-    im = im.resize((w, h), Image.BICUBIC)
-    noise = Image.effect_noise((w, h), 6).convert("L")   # light grain stops banding
-    return Image.blend(im, Image.merge("RGB", (noise, noise, noise)), 0.02)
+    """Flat hull colour behind everything - no glow, no grain."""
+    return Image.new("RGB", (w, h), HULL)
 
 
 def rounded(w, h, r, fill, border=None, bw=1.0, sheen=True) -> Image.Image:
     """Rounded rectangle with an optional glass edge that is brighter at the top."""
     W, H = max(1, int(w * SS)), max(1, int(h * SS))
-    R = int(r * SS)
+    R = int(min(r, CORNER * _SCALE[0]) * SS)
+    sheen = False
     im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     ImageDraw.Draw(im).rounded_rectangle((0, 0, W - 1, H - 1), radius=R, fill=fill)
     if border:
@@ -133,28 +134,26 @@ def rounded(w, h, r, fill, border=None, bw=1.0, sheen=True) -> Image.Image:
 
 
 def shadow(w, h, r, blur, alpha, dy=0) -> tuple[Image.Image, int]:
-    pad = int(blur * 2.5) + abs(dy)
-    im = Image.new("RGBA", (int(w + pad * 2), int(h + pad * 2)), (0, 0, 0, 0))
-    ImageDraw.Draw(im).rounded_rectangle((pad, pad + dy, pad + w, pad + h + dy), radius=r, fill=(0, 0, 0, alpha))
-    return im.filter(ImageFilter.GaussianBlur(blur)), pad
+    """No drop shadows in this look: an empty image the size of the panel."""
+    return Image.new("RGBA", (max(1, int(w)), max(1, int(h))), (0, 0, 0, 0)), 0
+
+
+def _flat_fill(fill_a, tint):
+    if tuple(tint[:3]) not in ((255, 255, 255), tuple(GREEN)):
+        return tuple(tint[:3])              # a panel asked for a specific colour
+    if fill_a < 16:
+        return PANEL
+    if fill_a < 36:
+        return HOVER
+    if fill_a < 100:
+        return HOVER2
+    return RAISED
 
 
 def glass(w, h, r, fill_a=18, border_a=40, tint=WHITE, shadow_spec=None) -> tuple[Image.Image, int]:
-    """Glass panel (+ optional soft drop shadow). Returns (image, padding)."""
-    body = rounded(w, h, r, (*tint, fill_a), (255, 255, 255, border_a))
-    # Soft light falling on the top of the glass.
-    sheen_h = max(1, int(min(h * 0.45, 140 * h / max(h, 1))))
-    grad = Image.linear_gradient("L").resize((int(w), sheen_h)).point(lambda v: int((255 - v) * 0.07))
-    light = Image.new("RGBA", (int(w), int(h)), (255, 255, 255, 0))
-    mask = Image.new("L", (int(w), int(h)), 0)
-    mask.paste(grad, (0, 0))
-    light.putalpha(ImageChops.multiply(mask, body.getchannel("A").point(lambda v: 255 if v else 0)))
-    body = Image.alpha_composite(body, light)
-    if not shadow_spec:
-        return body, 0
-    sh, pad = shadow(w, h, r, *shadow_spec)
-    sh.alpha_composite(body, (pad, pad))
-    return sh, pad
+    """Matte panel with a hairline edge (the name is kept so callers needn't change). Returns (image, 0)."""
+    edge = (*HAIRLINE, 255) if border_a else None
+    return rounded(w, h, r, (*_flat_fill(fill_a, tint), 255), edge), 0
 
 
 def icon(name: str, size: int, color=(245, 245, 247), stroke=1.8) -> Image.Image:
@@ -250,6 +249,17 @@ def icon(name: str, size: int, color=(245, 245, 247), stroke=1.8) -> Image.Image
             for oy in (0.16, 0.56):
                 d.rounded_rectangle((S * ox, S * oy, S * ox + S * 0.28, S * oy + S * 0.28), radius=S * 0.05,
                                     outline=c, width=w)
+    elif name in ("arrow_right", "arrow_left"):
+        pts = [(S * 0.18, m), (S * 0.8, m)]
+        head = [(S * 0.56, S * 0.28), (S * 0.82, m), (S * 0.56, S * 0.72)]
+        if name == "arrow_left":
+            pts = [(S - px, py) for px, py in pts]
+            head = [(S - px, py) for px, py in head]
+        line(pts)
+        line(head)
+    elif name == "bays":
+        d.rounded_rectangle((S * 0.12, S * 0.18, S * 0.42, S * 0.82), radius=S * 0.05, outline=c, width=w)
+        d.rounded_rectangle((S * 0.58, S * 0.18, S * 0.88, S * 0.82), radius=S * 0.05, fill=c)
     elif name == "list":
         for oy in (0.25, 0.5, 0.75):
             d.ellipse((S * 0.14, S * oy - S * 0.05, S * 0.24, S * oy + S * 0.05), fill=c)
@@ -326,6 +336,7 @@ class UIKit:
     def __init__(self, root: tk.Tk, canvas: tk.Canvas):
         self.root, self.c = root, canvas
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
+        _SCALE[0] = self.scale
         self._imgs: dict = {}
         self._slots: dict = {}
         self._n = 0
@@ -432,15 +443,15 @@ class UIKit:
 
 
 BUTTON_STYLES = {
-    #            fill rgba (normal, hover, pressed)                       text color
-    "primary": (((*ACCENT, 255), (40, 148, 255, 255), (0, 104, 220, 255)), "#FFFFFF", None),
-    "glass":   (((255, 255, 255, 26), (255, 255, 255, 44), (255, 255, 255, 18)), TEXT, 40),
-    "danger":  (((255, 69, 58, 40), (255, 69, 58, 70), (255, 69, 58, 30)), "#FF6961", 50),
-    "plain":   (((255, 255, 255, 0), (255, 255, 255, 22), (255, 255, 255, 14)), TEXT, None),
-    "chip":    (((255, 255, 255, 0), (255, 255, 255, 18), (255, 255, 255, 12)), TEXT2, None),
-    "chip_on": (((255, 255, 255, 52), (255, 255, 255, 60), (255, 255, 255, 44)), TEXT, 30),
-    "row":     (((255, 255, 255, 0), (255, 255, 255, 14), (255, 255, 255, 10)), TEXT, None),
-    "row_on":  (((*ACCENT, 210), (*ACCENT, 225), (*ACCENT, 190)), "#FFFFFF", None),
+    #            fill rgba (normal, hover, pressed)                       text color   hairline
+    "primary": (((*AMBER, 255), (255, 199, 90, 255), (224, 150, 16, 255)), "#1A1204", None),
+    "glass":   (((*RAISED, 255), (*HOVER2, 255), (*PANEL, 255)), TEXT, 255),
+    "danger":  (((255, 107, 74, 36), (255, 107, 74, 64), (255, 107, 74, 26)), "#FF9A80", 255),
+    "plain":   (((0, 0, 0, 0), (*HOVER2, 255), (*HOVER, 255)), TEXT, None),
+    "chip":    (((0, 0, 0, 0), (*HOVER, 255), (*PANEL, 255)), TEXT2, None),
+    "chip_on": (((*HOVER2, 255), (48, 53, 61, 255), (*HOVER, 255)), TEXT, 255),
+    "row":     (((0, 0, 0, 0), (*HOVER, 255), (*PANEL, 255)), TEXT, None),
+    "row_on":  (((27, 42, 61, 255), (32, 50, 73, 255), (24, 37, 54, 255)), "#FFFFFF", None),
 }
 
 
@@ -461,7 +472,7 @@ class Button:
         for i, f in enumerate(fills):
             key = ("btn", style, i, w, h, self.radius)
             self.imgs.append(kit.photo(key, lambda f=f: rounded(s(w), s(h), s(self.radius), f,
-                                                                (255, 255, 255, border_a) if border_a else None)))
+                                                                (*HAIRLINE, 255) if border_a else None)))
         self.bg = self.c.create_image(x, y, anchor="nw", image=self.imgs[0], tags=self.tags)
         font = font or kit.font(13, kind="semibold")
         icol = tuple(int(tcol[i:i + 2], 16) for i in (1, 3, 5))
@@ -535,7 +546,7 @@ class Button:
         self.enabled = on
         for it in self.items:
             if self.c.type(it) == "text":
-                off = "#BFD9FF" if self.style == "primary" else TEXT3
+                off = "#6B5420" if self.style == "primary" else TEXT3
                 self.c.itemconfigure(it, fill=BUTTON_STYLES[self.style][1] if on else off)
 
 
@@ -547,13 +558,14 @@ class Entry:
         s = kit.s
         self.kit, self.c = kit, kit.c
         self.tag = kit.tag("ent")
-        bg_rgb = blend(WHITE, under_rgb, 24 / 255)
+        # recessed field: darker than the panel it sits on (or one step up when it sits on the hull)
+        bg_rgb = PANEL if sum(under_rgb[:3]) <= sum(HULL) + 6 else HULL
         self.bg_img = kit.photo(("ent", w, h, under_rgb), lambda: rounded(
-            s(w), s(h), s(h / 2 if h < 40 else 10), (*bg_rgb, 255), (255, 255, 255, 36)))
+            s(w), s(h), s(6), (*bg_rgb, 255), (58, 63, 71, 255)))
         self.c.create_image(x, y, anchor="nw", image=self.bg_img, tags=(self.tag, *tags))
         pad = s(12)
         if icon_name:
-            ic = kit.photo(("ico", icon_name, 15, (161, 161, 172)), lambda: icon(icon_name, s(15), (161, 161, 172)))
+            ic = kit.photo(("ico", icon_name, 15, (141, 150, 163)), lambda: icon(icon_name, s(15), (141, 150, 163)))
             self.c.create_image(x + pad, y + s(h) / 2, anchor="w", image=ic, tags=(self.tag, *tags))
             pad += s(22)
         self.placeholder = placeholder
@@ -602,13 +614,11 @@ class Toggle:
         s = kit.s
         self.kit, self.c, self.value, self.command = kit, kit.c, value, command
         self.tag = kit.tag("tgl")
-        self.off = kit.photo("tgl_off", lambda: rounded(s(46), s(28), s(14), (255, 255, 255, 46)))
+        self.off = kit.photo("tgl_off", lambda: rounded(s(46), s(28), s(14), (*RAISED, 255), (58, 63, 71, 255)))
         self.on = kit.photo("tgl_on", lambda: rounded(s(46), s(28), s(14), (*GREEN, 255)))
 
         def knob():
-            sh, pad = shadow(s(24), s(24), s(12), s(2), 90, s(1))
-            sh.alpha_composite(rounded(s(24), s(24), s(12), (255, 255, 255, 255)), (pad, pad))
-            return sh
+            return rounded(s(24), s(24), s(12), (*TEXT_RGB, 255))
         self.knob_img = kit.photo("tgl_knob", knob)
         self.kpad = (self.knob_img.width() - s(24)) // 2
         self.x, self.y = x, y
@@ -638,7 +648,7 @@ class Progress:
         s = kit.s
         self.kit, self.c, self.x, self.y, self.w = kit, kit.c, x, y, w
         self.tags = tags
-        self.track = kit.photo(("ptrack", w), lambda: rounded(s(w), s(6), s(3), (255, 255, 255, 30)))
+        self.track = kit.photo(("ptrack", w), lambda: rounded(s(w), s(6), s(3), (*RAISED, 255)))
         self.c.create_image(x, y, anchor="nw", image=self.track, tags=tags)
         self.fill_item = None
         self._imgs = {}
@@ -653,7 +663,7 @@ class Progress:
         if px < s(6):
             return
         if px not in self._imgs:
-            self._imgs[px] = ImageTk.PhotoImage(rounded(px, s(6), s(3), (*ACCENT, 255)))
+            self._imgs[px] = ImageTk.PhotoImage(rounded(px, s(6), s(3), (*AMBER, 255)))
         self.fill_item = self.c.create_image(self.x, self.y, anchor="nw", image=self._imgs[px], tags=self.tags)
 
 
@@ -662,7 +672,7 @@ class Progress:
 # ======================================================================
 
 class Sheet:
-    PANEL_RGB = (40, 40, 43)   # what the glass panel roughly looks like, for text fields
+    PANEL_RGB = RAISED   # what the glass panel roughly looks like, for text fields
 
     def __init__(self, app: "object", w, h, on_close=None, closable=True):
         self.app, self.kit, self.c = app, app.kit, app.c
@@ -678,7 +688,7 @@ class Sheet:
         self.x = (W - s(w)) // 2
         self.y = max(s(20), (H - s(h)) // 2)
         img = self.kit.photo(("sheet", w, h), lambda: glass(
-            s(w), s(h), s(18), fill_a=228, border_a=52, tint=(44, 44, 47), shadow_spec=(s(30), 150, s(16))))
+            s(w), s(h), s(6), fill_a=228, border_a=52, tint=RAISED))
         pad = (img.width() - s(w)) // 2
         self.c.create_image(self.x - pad, self.y - pad, anchor="nw", image=img, tags=(self.tag,))
         app.push_sheet(self)
@@ -706,12 +716,12 @@ class Sheet:
 
     def group(self, x, y, w, h):
         s = self.kit.s
-        img = self.kit.photo(("grp", w, h), lambda: rounded(s(w), s(h), s(12), (255, 255, 255, 14),
-                                                              (255, 255, 255, 22), sheen=False))
+        img = self.kit.photo(("grp", w, h), lambda: rounded(s(w), s(h), s(6), (*PANEL, 255),
+                                                              (*HAIRLINE, 255), sheen=False))
         return self.c.create_image(self.X(x), self.Y(y), anchor="nw", image=img, tags=(self.tag,))
 
     def separator(self, x, y, w):
-        return self.c.create_line(self.X(x), self.Y(y), self.X(x + w), self.Y(y), fill="#45454A",
+        return self.c.create_line(self.X(x), self.Y(y), self.X(x + w), self.Y(y), fill=rgb_hex(HAIRLINE),
                                   tags=(self.tag,))
 
     def close(self, *_):
@@ -746,8 +756,7 @@ class Popover:
         row_h, w = 30, 230
         h = row_h * len(options) + 12
         y = min(y, H - s(h) - s(10))
-        img = self.kit.photo(("pop", w, h), lambda: glass(s(w), s(h), s(12), 245, 50, (48, 48, 52),
-                                                           (s(18), 140, s(8))))
+        img = self.kit.photo(("pop", w, h), lambda: glass(s(w), s(h), s(6), 245, 50, RAISED))
         pad = (img.width() - s(w)) // 2
         self.c.create_image(x - pad, y - pad, anchor="nw", image=img, tags=(self.tag,))
         cid = self.c.find_withtag(self.tag)[0]
