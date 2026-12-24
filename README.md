@@ -49,8 +49,8 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 ### Add-ons
 
 - **Two bays (default view):** your library on the left, what's in the sim (Community) on the right.
-  Click add-ons to select them (Ctrl/Shift for more), then press **→** to put them in the sim or **←** to
-  take them out. Grid, list and gallery views are still in the layout switch at the top.
+  Drag add-ons from one bay to the other to put them in the sim or take them out. Click to select several
+  (Ctrl/Shift for more) and drag them together, or use the selection bar. Grid, list and gallery views are still in the layout switch at the top.
 - **Built for:** each add-on shows whether it was built for MSFS 2024 or is an MSFS 2020 package
   running in compatibility (read from its manifest.json), with a matching filter.
 - **ADDONS: Folders or Types:** the sidebar lists your add-ons either by your own folders or by type

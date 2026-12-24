@@ -25,7 +25,7 @@ import core
 import livery_core as lcore
 import sheets
 from liveries import LIV, LIV_ROW_H, LDEV, LiveryMixin, Root
-from kit import (ACCENT, BLUE_TEXT, GREEN, ORANGE, RED, TEXT, TEXT2, TEXT3, Button, Entry, UIKit,
+from kit import (ACCENT, AMBER, BLUE_TEXT, GREEN, ORANGE, RED, TEXT, TEXT2, TEXT3, Button, Entry, UIKit,
                  Toggle, app_badge, glass, hex_rgb, icon, make_wallpaper, open_in_explorer, resource_path,
                  rgb_hex, rounded, round_thumb, shadow)
 
@@ -33,7 +33,7 @@ SIDEBAR_W = 252
 CARD_MIN, CARD_EXTRA, CARD_GAP = 250, 152, 18     # cards stretch to fill the row
 TILE_MIN, TILE_GAP = 184, 14
 ROW_H = 44
-BAY_H, BAY_HEAD, BAY_GUTTER = 52, 48, 72
+BAY_H, BAY_HEAD, BAY_GUTTER = 52, 48, 20
 INSP_W = 320          # details panel on the right (unscaled)
 INSP_MIN_LIST = 560   # the panel only opens when the list keeps at least this much room
 NAME_MIN = 240            # the list never squeezes an add-on's name below this
@@ -164,6 +164,7 @@ class App(LiveryMixin):
         self.scan_token = 0
         self.items: list = []
         self.sel: set[str] = set()          # multi-select (add-on keys)
+        self._drag = None                   # add-ons being dragged between the bays
         self.inspect_key: str | None = None # add-on shown in the details panel
         self.cursor_key: str | None = None  # keyboard position in the list
         self.flash: set[str] = set()        # add-ons just switched (highlighted for a moment)
@@ -177,6 +178,9 @@ class App(LiveryMixin):
         self.folded_groups: set[str] = set()
 
         self.c.bind("<Configure>", self._on_configure)
+        self.c.bind("<B1-Motion>", lambda e: self.drag_motion(self.c.canvasx(e.x), self.c.canvasy(e.y)), add="+")
+        self.c.bind("<ButtonRelease-1>", lambda e: self.drag_release(self.c.canvasx(e.x), self.c.canvasy(e.y)),
+                    add="+")
         self.root.bind("<Configure>", self._on_root_configure, add="+")
         self.root.bind_all("<MouseWheel>", self._on_wheel)
         self.root.bind_all("<Button-4>", lambda e: self._wheel_at(e, -120))
@@ -970,11 +974,14 @@ class App(LiveryMixin):
             on = [a for a in self.addons if a.enabled]
             sizes = [self.size_of(a) for a in on]
             known = sum(x for x in sizes if x)
-            txt = f"{len(on)} in Community · " + (core.human_size(known) + (" +" if None in sizes else "") + " active")
+            used = core.human_size(known) + (" +" if None in sizes else "")
             comm = self.cfg.get("community_path")
             free = core.free_space(comm) if comm else None
-            if free is not None:
-                txt += f" · {core.human_size(free)} free"
+            fs = f" · {core.human_size(free)} free" if free is not None else ""
+            f = self.kit.font(10.5)
+            txt = next((t for t in (f"{len(on)} in Community · {used} active{fs}", f"{len(on)} in Community · {used}{fs}",
+                                    f"{len(on)} in sim · {used}{fs}") if f.measure(t) <= self.status_w),
+                       self.kit.truncate(f"{len(on)} in sim · {used}{fs}", f, self.status_w))
             self.c.itemconfigure(self.stats_item, text=txt)
             label = (comm or "Community folder not set").replace("\\", "/")
             self.c.itemconfigure(self.path_item, text=self.kit.truncate(label, self.kit.font(10.5), self.status_w))
@@ -1430,8 +1437,8 @@ class App(LiveryMixin):
                 self._bay_header(it, x, yy)
             else:
                 draw(it, x, yy)
-        if self.kind == "bays":
-            self._bay_gutter()
+        if self.kind == "bays" and self._drag and self._drag.get("active") and not self._drag.get("dropped"):
+            self._drag_draw()
         self._restack()
 
     def _group_header(self, hdr, y):
@@ -1502,8 +1509,8 @@ class App(LiveryMixin):
                            font=k.font(12.5), tags=tags)
         self.c.create_line(x, y + s(BAY_HEAD - 10), x + self.bay_w, y + s(BAY_HEAD - 10), fill="#2A2E35", tags=tags)
         if not items:
-            msg = "Everything is in the sim" if not sim else "Nothing in the sim yet: select add-ons on the left " \
-                                                             "and press  →"
+            msg = "Everything is in the sim" if not sim else "Nothing in the sim yet: drag add-ons here from " \
+                                                             "your library"
             if not self.addons:
                 msg = ""
             self.c.create_text(x + self.bay_w / 2, y + s(BAY_HEAD + 40), anchor="center", text=msg, fill=TEXT3,
@@ -1556,10 +1563,11 @@ class App(LiveryMixin):
                            fill=sub_col, font=k.font(11.5), tags=tags + (hit,))
         Button(k, x + w - s(38), cy - s(14), 30, 28, "", "plain", icon_name="more", icon_size=14,
                command=lambda: self.addon_menu(a, x + w - s(8), cy + s(16)), tags=tags)
-        # in the bays a click selects (moving is the main job); details stay in the ⋯ menu
-        k.bind(hit, "<ButtonRelease-1>", lambda e: self.toggle_sel(a.key))
-        k.bind(hit, "<Control-ButtonRelease-1>", lambda e: self.toggle_sel(a.key))
-        k.bind(hit, "<Shift-ButtonRelease-1>", lambda e: self.select_range(a.key))
+        # in the bays a click selects and a drag moves to the other bay; details stay in the ⋯ menu
+        k.bind(hit, "<ButtonPress-1>", lambda e: self.drag_press(a, e.x, e.y))
+        k.bind(hit, "<ButtonRelease-1>", lambda e: self._dragged() or self.toggle_sel(a.key))
+        k.bind(hit, "<Control-ButtonRelease-1>", lambda e: self._dragged() or self.toggle_sel(a.key))
+        k.bind(hit, "<Shift-ButtonRelease-1>", lambda e: self._dragged() or self.select_range(a.key))
         k.bind(hit, "<Button-3>", lambda e: self.context_menu(a, e))
         k.bind(hit, "<Enter>", lambda e: self.c.configure(cursor="hand2"))
         k.bind(hit, "<Leave>", lambda e: self.c.configure(cursor=""))
@@ -1579,22 +1587,82 @@ class App(LiveryMixin):
         else:
             self.change(set(), keys, explicit=keys)
 
-    def _bay_gutter(self):
+    # ---- drag and drop between the bays
+    def drag_press(self, a, x, y):
+        same = [self.by_key[k_] for k_ in self.sel if k_ in self.by_key and self.by_key[k_].enabled == a.enabled]
+        keys = [x_.key for x_ in same] if a.key in self.sel else [a.key]
+        self._drag = {"keys": keys, "to_sim": not a.enabled, "x0": x, "y0": y, "x": x, "y": y, "active": False,
+                      "label": self.caption(a) if len(keys) == 1 else f"{len(keys)} add-ons"}
+
+    def _dragged(self):
+        return bool(self._drag and self._drag.get("active"))
+
+    def _bay_x(self, to_sim):
+        return self.gx + self.bay_w + self.kit.s(BAY_GUTTER) if to_sim else self.gx
+
+    def drag_motion(self, x, y):
+        d = self._drag
+        if not d or self.kind != "bays" or d.get("dropped"):
+            return
+        d["x"], d["y"] = x, y
+        if not d["active"]:
+            if abs(x - d["x0"]) + abs(y - d["y0"]) < self.kit.s(8):
+                return
+            d["active"] = True
+        self._drag_draw()
+
+    def _drag_over_target(self):
+        d = self._drag
+        tx = self._bay_x(d["to_sim"])
+        return tx - self.kit.s(BAY_GUTTER) / 2 <= d["x"] <= tx + self.bay_w + self.kit.s(BAY_GUTTER) / 2 \
+            and d["y"] >= self.top_h
+
+    def _drag_draw(self):
         s, k = self.kit.s, self.kit
+        d = self._drag
+        self.c.delete("dragghost")
         _, H = self.size()
-        gx = self.gx + self.bay_w + (s(BAY_GUTTER) - s(44)) // 2
-        cy = self.content_top + (H - self.content_top) // 2
-        to_on, to_off = self.bay_counts()
-        tags = ("grid", "gutter")
-        b1 = Button(k, gx, cy - s(56), 44, 44, "", "primary" if to_on else "glass", icon_name="arrow_right",
-                    icon_size=18, command=lambda: self.bay_move(True), tags=tags)
-        b1.set_enabled(bool(to_on))
-        n = len(to_on) + len(to_off)
-        self.c.create_text(gx + s(22), cy, anchor="center", text=str(n) if n else "", fill=rgb_hex(ACCENT),
-                           font=k.font(12, kind="semibold"), tags=tags)
-        b2 = Button(k, gx, cy + s(12), 44, 44, "", "primary" if to_off else "glass", icon_name="arrow_left",
-                    icon_size=18, command=lambda: self.bay_move(False), tags=tags)
-        b2.set_enabled(bool(to_off))
+        over = self._drag_over_target()
+        tx = self._bay_x(d["to_sim"])
+        top = self.top_h + s(8)
+        zone = k.photo(("dropzone", self.bay_w, H - top, over),
+                       lambda: rounded(self.bay_w, H - top - s(8), s(6), (*(AMBER if over else ACCENT), 22 if over else 10),
+                                       (*(AMBER if over else ACCENT), 255), bw=s(2)), slot="dropzone")
+        self.c.create_image(tx, top, anchor="nw", image=zone, tags=("dragghost",))
+        gw = min(self.bay_w, s(340))
+        ghost = k.photo(("ghost", gw), lambda: rounded(gw, s(44), s(6), (37, 41, 48, 240), (*ACCENT, 255)),
+                        slot="ghost")
+        W, _ = self.size()
+        gx = max(s(4), min(d["x"] - s(24), W - gw - s(8)))
+        gy = max(s(4), min(d["y"] - s(22), H - s(52)))
+        self.c.create_image(gx, gy, anchor="nw", image=ghost, tags=("dragghost",))
+        arrow = "→  In the sim" if d["to_sim"] else "←  Library"
+        nf = k.font(13, kind="semibold")
+        self.c.create_text(gx + s(14), gy + s(22), anchor="w", fill=TEXT, font=nf, tags=("dragghost",),
+                           text=k.truncate(d["label"], nf, gw - s(28) - k.font(11.5).measure(arrow) - s(10)))
+        self.c.create_text(gx + gw - s(14), gy + s(22), anchor="e", text=arrow, font=k.font(11.5),
+                           fill=rgb_hex(AMBER) if over else TEXT3, tags=("dragghost",))
+        self.c.tag_raise("dragghost")
+
+    def drag_release(self, x, y):
+        d = self._drag
+        if not d:
+            return
+        if d.get("active"):
+            d["x"], d["y"], d["dropped"] = x, y, True
+            self.c.delete("dragghost")
+            if self.kind == "bays" and self._drag_over_target():
+                keys = {k_ for k_ in d["keys"] if k_ in self.by_key}
+                self.sel -= keys
+                if d["to_sim"]:
+                    self.change(keys, set(), explicit=keys)
+                else:
+                    self.change(set(), keys, explicit=keys)
+        # cleared after the row's own release handler has seen that this was a drag
+        def clear():
+            self._drag = None
+            self.c.delete("dragghost")
+        self.root.after_idle(clear)
 
     def toggle_group(self, label):
         self.folded_groups.symmetric_difference_update({label})
