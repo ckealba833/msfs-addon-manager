@@ -66,6 +66,27 @@ def resource_path(rel: str) -> str:
     return os.path.join(base, rel)
 
 
+BUNDLED_FONTS = ("GoogleSans-Regular.ttf", "GoogleSans-SemiBold.ttf", "GoogleSans-Bold.ttf")
+_fonts_loaded = False
+
+
+def load_bundled_fonts() -> None:
+    """Make the bundled Google Sans available to this process only (nothing is installed)."""
+    global _fonts_loaded
+    if _fonts_loaded or os.name != "nt":
+        return
+    _fonts_loaded = True
+    try:
+        import ctypes
+        add = ctypes.windll.gdi32.AddFontResourceExW
+        for name in BUNDLED_FONTS:
+            path = resource_path(os.path.join("fonts", name))
+            if os.path.isfile(path):
+                add(path, 0x10, 0)          # FR_PRIVATE
+    except (OSError, AttributeError):
+        pass                                # falls back to Segoe UI
+
+
 def open_in_explorer(path: str) -> None:
     try:
         if IS_WINDOWS:
@@ -256,18 +277,24 @@ def icon(name: str, size: int, color=(245, 245, 247), stroke=1.8) -> Image.Image
 
 
 def app_badge(size: int) -> Image.Image:
-    """Rounded blue-gradient app badge with white stacked layers (Livery Manager has a plane)."""
+    """Two bays mark: an empty bay (your library) and a filled amber bay (the sim).
+    Drawn on a 100-unit grid; big sizes add the move arrow between the bays."""
     S = size * SS
-    grad = Image.linear_gradient("L").resize((S, S))
-    top, bot = Image.new("RGB", (S, S), (64, 156, 255)), Image.new("RGB", (S, S), (0, 92, 230))
-    body = Image.composite(bot, top, grad).convert("RGBA")
-    mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, S - 1, S - 1), radius=int(S * 0.24), fill=255)
-    body.putalpha(mask)
-    body = body.resize((size, size), Image.LANCZOS)
-    p = icon("layers", int(size * 0.62), (255, 255, 255))
-    body.alpha_composite(p, ((size - p.width) // 2, (size - p.height) // 2))
-    return body
+    k = S / 100
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    R = lambda *v: tuple(round(x * k) for x in v)
+    d.rounded_rectangle(R(0, 0, 100, 100), radius=round(22 * k), fill=(22, 24, 28, 255))
+    sw = 7 if size < 48 else 5                       # thicker outline so it survives 16 px
+    d.rounded_rectangle(R(14 + sw / 2, 22 + sw / 2, 44 - sw / 2, 78 - sw / 2), radius=round(4 * k),
+                        outline=(230, 233, 238, 255), width=max(1, round(sw * k)))
+    d.rounded_rectangle(R(56, 22, 86, 78), radius=round(5 * k), fill=(255, 176, 32, 255))
+    if size >= 48:
+        w = max(1, round(6 * k))
+        d.line(R(30, 50, 54, 50), fill=(230, 233, 238, 255), width=w)
+        d.line(R(54, 50, 66, 50), fill=(22, 24, 28, 255), width=w)
+        d.line(R(58, 41, 67, 50, 58, 59), fill=(22, 24, 28, 255), width=w, joint="curve")
+    return im.resize((size, size), Image.LANCZOS)
 
 
 def round_thumb(path: str, w: int, h: int, r: int) -> Image.Image:
@@ -305,14 +332,16 @@ class UIKit:
         self.shortened: dict[str, str] = {}   # button tag -> label that didn't fit
         self._binds: list = []
         self._binds_checked = 0
+        load_bundled_fonts()
         fams = set(tkfont.families(root))
 
         def pick(*names):
             return next((n for n in names if n in fams), "TkDefaultFont")
-        self.f_display = pick("Segoe UI Variable Display", "SF Pro Display", "Inter Display", "Segoe UI", "Inter")
-        self.f_text = pick("Segoe UI Variable Text", "SF Pro Text", "Inter", "Segoe UI")
-        self.f_semibold = pick("Segoe UI Variable Display Semibold", "Segoe UI Semibold", "Inter SemiBold",
-                               "Inter Display SemiBold", self.f_display)
+        gs = "Google Sans 18pt"
+        self.f_display = pick(gs, "Google Sans", "Segoe UI Variable Display", "Segoe UI")
+        self.f_text = pick(gs, "Google Sans", "Segoe UI Variable Text", "Segoe UI")
+        self.f_semibold = pick(gs + " SemiBold", "Google Sans SemiBold", "Segoe UI Variable Display Semibold",
+                               "Segoe UI Semibold", self.f_display)
         self._fonts: dict = {}
 
     def s(self, v):

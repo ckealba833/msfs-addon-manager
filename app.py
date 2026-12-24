@@ -866,12 +866,12 @@ class App(LiveryMixin):
                 self.c.tag_bind(ht, "<Enter>", lambda e: self.c.configure(cursor="hand2"))
                 self.c.tag_bind(ht, "<Leave>", lambda e: self.c.configure(cursor=""))
                 mode = self.cfg.get("sidebar_mode", "folders")
-                sw, sx = 132, w - 8 - 132
+                sw, sx = 148, w - 8 - 148
                 seg = k.photo(("seg", sw, 26), lambda: rounded(s(sw), s(26), s(8), (255, 255, 255, 16),
                                                                 (255, 255, 255, 26)))
                 self.c.create_image(x0 + s(sx), y + s(6), anchor="nw", image=seg, tags=tags)
                 for j, (label, m) in enumerate((("Folders", "folders"), ("Types", "types"))):
-                    Button(k, x0 + s(sx + 2 + j * 64), y + s(8), 64, 22, label,
+                    Button(k, x0 + s(sx + 2 + j * 72), y + s(8), 72, 22, label,
                            "chip_on" if mode == m else "chip", radius=6, font=k.font(11.5, kind="semibold"),
                            command=lambda mm=m: self.set_sidebar_mode(mm), tags=tags)
             elif kind == "head":

@@ -12,7 +12,7 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx ^
   --name "MSFS Addon Manager" ^
   --icon icon.ico ^
   --version-file version_info.txt ^
-  --add-data "icon.ico;." ^
+  --add-data "icon.ico;." --add-data "fonts;fonts" ^
   --collect-all tkinterdnd2 ^
   app.py || goto :error
 

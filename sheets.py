@@ -896,7 +896,7 @@ class WelcomeSheet(Sheet):
         W = self.W
         self.head("Launching MSFS", "The Launch MSFS button can start the sim for you - with a preset applied first "
                   "if you like.")
-        self.seg(28, 140, W - 56, [("", "Same as my version"), ("STEAM", "Steam"), ("MS_STORE", "Microsoft Store"),
+        self.seg(28, 140, W - 56, [("", "Automatic"), ("STEAM", "Steam"), ("MS_STORE", "Microsoft Store"),
                                    ("CUSTOM", "My own program")], self.v.get("launch_target") or "",
                  lambda val: self.set("launch_target", val))
         y = 190
@@ -958,7 +958,7 @@ class WelcomeSheet(Sheet):
             liv = "A folder per developer"
         else:
             liv = where(v.get("install_path"))
-        launch = {"": "Same as my version", "STEAM": "Steam", "MS_STORE": "Microsoft Store",
+        launch = {"": "Automatic", "STEAM": "Steam", "MS_STORE": "Microsoft Store",
                   "CUSTOM": "My own program"}.get(v.get("launch_target") or "", "")
         rows = [("MSFS 2024", {"MS_STORE": "Microsoft Store / Xbox", "STEAM": "Steam"}.get(v["sim_version"], "Custom")),
                 ("Community", where(v.get("community_path"))),
