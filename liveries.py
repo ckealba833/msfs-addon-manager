@@ -67,6 +67,8 @@ class LiveryMixin:
         self.installed_ac: dict[str, str] = {}
         self.liv_variant, self.liv_winglet, self.liv_engine = "All", "Any", "Any"
         self.busy_hide = False
+        self.liv_picked: set[str] = set()        # multi-select (livery folder paths, normcased)
+        self.liv_anchor: str | None = None       # for Shift+click ranges
         self.drop_tag = None
         self._organise_offered = False
         self.dnd_ok = bool(getattr(self.root, "dnd_ok", False))
@@ -137,6 +139,8 @@ class LiveryMixin:
             return {}, []
 
     def _liv_after_scan(self):
+        if self.liv_picked:                      # forget picked liveries that are gone or have moved
+            self.liv_picked &= {self._lk(l) for l in self.liveries}
         sel = self.liv_sel()
         if self.is_livery_view() and sel != "All":
             visible = self.visible_aircraft()
@@ -309,8 +313,10 @@ class LiveryMixin:
         cw, th, ch = self.cw, self.th, self.ch
         bg, normal = self.panel(x, y, cw, ch, 16, tags, 18, 36, (16, 80, 8))
         hover = k.photo(("glass", cw, ch, 16, 30, 70), lambda: glass(s(cw), s(ch), s(16), 30, 70)[0])
-        k.bind(tag, "<Enter>", lambda e: self.c.itemconfigure(bg, image=hover))
-        k.bind(tag, "<Leave>", lambda e: self.c.itemconfigure(bg, image=normal))
+        picked = self._lk(liv) in self.liv_picked
+        if picked:
+            ring = k.photo(("pickring", cw, ch), lambda: rounded(s(cw), s(ch), s(16), (*ACCENT, 34), (*ACCENT, 255)))
+            self.c.create_image(x, y, anchor="nw", image=ring, tags=tags)
         tw = cw - 24
         ph = k.photo(("thumbph", tw, th), lambda: rounded(s(tw), s(th), s(10), (255, 255, 255, 14)))
         item = self.c.create_image(x + s(12), y + s(12), anchor="nw", image=ph, tags=tags)
@@ -349,6 +355,21 @@ class LiveryMixin:
             self.c.create_image(x + s(32), y + s(35), anchor="w", image=eo, tags=tags)
             self.c.create_text(x + s(51), y + s(35), anchor="w", text="Hidden", fill="#FFFFFF",
                                font=k.font(11, kind="semibold"), tags=tags)
+        show_cb = bool(self.liv_picked)
+        cb = self._checkbox(x + s(12 + tw - 30), y + s(22), picked, lambda: self.liv_toggle(liv), tags,
+                            state="normal" if show_cb else "hidden")
+
+        def enter(e):
+            self.c.itemconfigure(bg, image=hover)
+            self.c.itemconfigure(cb, state="normal")
+
+        def leave(e):
+            self.c.itemconfigure(bg, image=normal)
+            if not self.liv_picked:
+                self.c.itemconfigure(cb, state="hidden")
+        k.bind(tag, "<Enter>", enter)
+        k.bind(tag, "<Leave>", leave)
+        self._liv_click_binds(tag, liv)
         by = y + s(ch) - s(44)
         bf = k.font(12, kind="semibold")
         Button(k, x + s(12), by, 84, 30, "Folder", "glass", icon_name="folder", icon_size=14, font=bf,
@@ -369,7 +390,7 @@ class LiveryMixin:
         """List columns that fit: name always, then registration, variant and source while there's room."""
         s = self.kit.s
         w = self.gw / self.kit.scale
-        fixed = 12 + 72 + 14          # left pad + thumbnail + gap
+        fixed = 12 + 32 + 72 + 14     # left pad + checkbox + thumbnail + gap
         actions = 3 * 36 + 12
         room = w - fixed - actions
         cols = []
@@ -391,8 +412,17 @@ class LiveryMixin:
         tags = self._row_panel(y, LIV_ROW_H)
         cols, ax = self._liv_columns()
         cy = y + s(LIV_ROW_H) / 2
+        if self._lk(liv) in self.liv_picked:
+            ring = k.photo(("pickrow", self.gw), lambda: rounded(self.gw, s(LIV_ROW_H), s(11), (*ACCENT, 34),
+                                                               (*ACCENT, 255)))
+            self.c.create_image(self.gx, y, anchor="nw", image=ring, tags=tags)
+        self._checkbox(self.gx + s(12), cy - s(10), self._lk(liv) in self.liv_picked, lambda: self.liv_toggle(liv),
+                       tags)
+        rt = self.kit.tag("livrow")
+        self.c.addtag_overlapping(rt, self.gx, y, self.gx + self.gw, y + s(LIV_ROW_H))
+        self._liv_click_binds(rt, liv)
         tw, th = 72, 40
-        tx, ty = self.gx + s(12), cy - s(th) / 2
+        tx, ty = self.gx + s(44), cy - s(th) / 2
         ph = k.photo(("thumbph", tw, th), lambda: rounded(s(tw), s(th), s(8), (255, 255, 255, 14)))
         item = self.c.create_image(tx, ty, anchor="nw", image=ph, tags=tags)
         if liv.thumbnail:
@@ -439,9 +469,142 @@ class LiveryMixin:
         Button(k, ax + s(78), cy - s(14), 32, 28, "", "plain", icon_name="trash", icon_size=14,
                command=lambda: self.confirm_delete_livery(liv), tags=tags)
 
+    # ================================================== multi-select
+    @staticmethod
+    def _lk(liv) -> str:
+        return os.path.normcase(os.path.normpath(liv.path))
+
+    def _liv_shown(self):
+        return [it for it in self.items if isinstance(it, lcore.InstalledLivery)]
+
+    def liv_picked_list(self):
+        return [l for l in self.liveries if self._lk(l) in self.liv_picked]
+
+    def _on_button(self):
+        """Whether the click under the mouse is on one of the card's own buttons (or a checkbox)."""
+        cur = self.c.find_withtag("current")
+        return bool(cur) and any(t.startswith(("btn", "cb")) for t in self.c.gettags(cur[0]))
+
+    def _liv_click_binds(self, tag, liv):
+        k = self.kit
+        k.bind(tag, "<Control-ButtonRelease-1>", lambda e: self._on_button() or self.liv_toggle(liv))
+        k.bind(tag, "<Shift-ButtonRelease-1>", lambda e: self._on_button() or self.liv_range(liv))
+        # once something is picked, a plain click on a card / row picks too
+        k.bind(tag, "<ButtonRelease-1>", lambda e: (self.liv_picked and not self._on_button()
+                                                    and self.liv_toggle(liv)))
+
+    def liv_toggle(self, liv):
+        key = self._lk(liv)
+        self.liv_picked.symmetric_difference_update({key})
+        self.liv_anchor = key
+        self.rebuild(keep_scroll=True)
+        return True
+
+    def liv_range(self, liv):
+        order = [self._lk(l) for l in self._liv_shown()]
+        key = self._lk(liv)
+        if self.liv_anchor in order and key in order:
+            i, j = sorted((order.index(self.liv_anchor), order.index(key)))
+            self.liv_picked |= set(order[i:j + 1])
+            self.rebuild(keep_scroll=True)
+        else:
+            self.liv_toggle(liv)
+        return True
+
+    def liv_pick_all(self, on=True):
+        shown = {self._lk(l) for l in self._liv_shown()}
+        self.liv_picked = (self.liv_picked | shown) if on else (self.liv_picked - shown)
+        self.rebuild(keep_scroll=True)
+
+    def liv_clear_picked(self):
+        self.liv_picked.clear()
+        self.rebuild(keep_scroll=True)
+
+    def _build_liv_selection_bar(self):
+        s, k = self.kit.s, self.kit
+        picked = self.liv_picked_list()
+        n = len(picked)
+        tx = self._accent_bar(ACCENT, f"{n} {'livery' if n == 1 else 'liveries'} selected")
+        W, _ = self.size()
+        room = (W - s(24) - s(6) - tx - s(20)) / k.scale
+        shown = self._liv_shown()
+        all_on = bool(shown) and {self._lk(l) for l in shown} <= self.liv_picked
+        n_vis = sum(1 for l in picked if not l.hidden)
+        n_hid = n - n_vis
+        acts = []           # (full label, short label, icon, style, command)
+        if n_vis:
+            acts.append((f"Hide {n_vis}" if n_hid else "Hide", "Hide", "eye_off", "glass",
+                         lambda: self.set_liveries_hidden([l for l in self.liv_picked_list() if not l.hidden], True)))
+        if n_hid:
+            acts.append((f"Show {n_hid}" if n_vis else "Show", "Show", "eye", "glass",
+                         lambda: self.set_liveries_hidden([l for l in self.liv_picked_list() if l.hidden], False)))
+        acts.append(("Delete…", "Delete…", "trash", "danger", self.confirm_delete_picked))
+        if not all_on:
+            acts.append(("Select All Shown", "All", None, "glass", lambda: self.liv_pick_all(True)))
+        acts.append(("Clear", "", "close", "glass", self.liv_clear_picked))
+        variants = [[(f, ic) for f, _s, ic, _st, _c in acts], [(sh, ic) for _f, sh, ic, _st, _c in acts]]
+        btns = self._fit_buttons(room, variants)
+        xr = W - s(24) - s(6)
+        for (t, ic), (_f, _s, _ic, st, cmd) in reversed(list(zip(btns, acts))):
+            w = 40 if not t else self._w_text(t, 44 if ic else 28)
+            Button(k, xr - s(w), s(100), w, 32, t, st, icon_name=ic, icon_size=13, radius=9,
+                   font=k.font(12.5, kind="semibold"), command=cmd, tags=("main", "chrome"))
+            xr -= s(w) + s(8)
+
+    def confirm_delete_picked(self):
+        livs = self.liv_picked_list()
+        if not livs:
+            return
+        if len(livs) == 1:
+            self.confirm_delete_livery(livs[0])
+            return
+        opts, kept = {}, []
+        for l in livs:
+            o, k_ = lcore.livery_options(l, self.liveries, self.cfg.get("sim_version", ""))
+            if o:
+                opts[self._lk(l)] = o
+            kept += k_
+        names = "\n".join(f"•  {l.name}  ({l.aircraft})" for l in livs[:6]) + (
+            f"\n…and {len(livs) - 6} more" if len(livs) > 6 else "")
+        msg = f"{len(livs)} liveries will be deleted from your drive. This can't be undone.\n\n{names}"
+        if kept:
+            msg += "\n\n" + " ".join(dict.fromkeys(kept))
+        if not opts:
+            self.confirm(f"Delete {len(livs)} liveries?", msg, "Delete", lambda: self._delete_liveries(livs, {}),
+                         danger=True)
+            return
+        n_o = sum(len(v) for v in opts.values())
+        self.confirm(f"Delete {len(livs)} liveries?", msg, "Delete",
+                     lambda also: self._delete_liveries(livs, opts if also else {}), danger=True,
+                     switch=("Also delete their options", f"{n_o} options file{'s' if n_o != 1 else ''}", False))
+
+    def _delete_liveries(self, livs, opts):
+        self.set_status(f"Deleting {len(livs)} liveries…")
+
+        def work():
+            done, errs = 0, []
+            for l in livs:
+                try:
+                    lcore.delete_livery(l, opts.get(self._lk(l), []))
+                    done += 1
+                except OSError as e:
+                    errs.append(f"{l.name}: {e}")
+            return done, errs
+
+        def finished(res):
+            done, errs = res if isinstance(res, tuple) else (0, [str(res)])
+            self.liv_picked.clear()
+            msg = f"Deleted {done} {'livery' if done == 1 else 'liveries'}."
+            self.refresh(full=True, after=msg, quiet=True)
+            if errs:
+                self.alert("Some liveries couldn't be deleted", "\n".join(errs[:8]) +
+                           (f"\n…and {len(errs) - 8} more" if len(errs) > 8 else "") +
+                           "\n\nClose MSFS and try again.")
+        self.bg(work, finished)
+
     def _liv_empty(self):
         sel = self.liv_sel()
-        dnd = "Drop livery zips here, or click Install Liveries."
+        dnd = "Drop livery archives here, or click Install Liveries."
         plain = "Click Install Liveries to add some."
         if sel != "All" and not any((self.liv_dev_of(l.aircraft) == sel[len(LDEV):]) if sel.startswith(LDEV)
                                     else l.aircraft == sel for l in self.liveries):
@@ -482,28 +645,45 @@ class LiveryMixin:
                      switch=("Also delete its options", "\n".join(o.label for o in options), False))
 
     def set_livery_hidden(self, liv, hide, record=True):
-        if self.busy_hide:
+        self.set_liveries_hidden([liv], hide, record)
+
+    def set_liveries_hidden(self, livs, hide, record=True):
+        """Hide or show one or many liveries (one background job, one undo step)."""
+        livs = [l for l in livs if l.hidden != hide]
+        if self.busy_hide or not livs:
             return
         self.busy_hide = True
-        self.set_status(f"{'Hiding' if hide else 'Showing'} {liv.name}…")
+        word = "Hiding" if hide else "Showing"
+        self.set_status(f"{word} {livs[0].name}…" if len(livs) == 1 else f"{word} {len(livs)} liveries…")
+        comm, over = self.cfg.get("community_path"), self.cfg.get("folder_overrides", {})
 
         def work():
-            try:
-                return True, lcore.set_hidden(liv, hide, self.cfg.get("community_path"),
-                                              self.cfg.get("folder_overrides", {}))
-            except OSError as e:
-                return False, f"Couldn't {'hide' if hide else 'show'} {liv.name}: {e}"
+            ok, errs = [], []
+            for i, l in enumerate(livs):
+                try:
+                    lcore.set_hidden(l, hide, comm, over)
+                    ok.append(l)
+                except OSError as e:
+                    errs.append(f"{l.name}: {e}")
+                if len(livs) > 1:
+                    self.ui(lambda i=i: self.set_status(f"{word} liveries… {i + 1} of {len(livs)}"))
+            return ok, errs
 
         def done(res):
             self.busy_hide = False
-            ok, msg = res if isinstance(res, tuple) else (False, f"Couldn't {'hide' if hide else 'show'} {liv.name}: {res}")
+            ok, errs = res if isinstance(res, tuple) else ([], [str(res)])
+            if len(livs) > 1:
+                self.liv_picked.clear()
             if ok and record:
-                label = f"{'Hidden' if hide else 'Shown'}: {liv.name}"
-                self.undo_stack = (self.undo_stack + [(label, ("liv", liv, hide))])[-25:]
-                self.set_status(str(msg))
+                label = (f"{'Hidden' if hide else 'Shown'}: {ok[0].name}" if len(ok) == 1 else
+                         f"{'Hid' if hide else 'Showed'} {len(ok)} liveries")
+                self.undo_stack = (self.undo_stack + [(label, ("livs", ok, hide))])[-25:]
                 self.refresh(full=True, after=lambda: self.toast(label, undo=True), quiet=True)
             else:
-                self.refresh(full=True, after=str(msg), quiet=True)
+                self.refresh(full=True, after=("Done." if ok else ""), quiet=True)
+            if errs:
+                self.alert(f"Couldn't {'hide' if hide else 'show'} " + ("it" if len(livs) == 1 else
+                           f"{len(errs)} of them"), "\n".join(errs[:8]) + "\n\nClose MSFS and try again.")
         self.bg(work, done)
 
     def _delete_livery(self, liv, options=()):
@@ -712,8 +892,8 @@ class LiveryMixin:
             self.c.create_text(W // 2, H // 2 + s(30), text="Drop to install liveries" if liv else
                                "Drop to install add-ons", fill="#FFFFFF", font=k.font(20, kind="semibold"),
                                tags=(self.drop_tag,))
-            self.c.create_text(W // 2, H // 2 + s(60), text="Livery zips, folders or .ini files" if liv else
-                               "Zips or folders with a manifest.json", fill="#D8E6FF", font=k.font(13),
+            self.c.create_text(W // 2, H // 2 + s(60), text="Livery archives (.zip, .7z, .rar), folders or .ini files" if liv else
+                               "Archives (.zip, .7z, .rar) or folders with a manifest.json", fill="#D8E6FF", font=k.font(13),
                                tags=(self.drop_tag,))
         return e.action
 

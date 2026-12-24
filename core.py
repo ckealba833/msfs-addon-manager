@@ -160,6 +160,8 @@ def load_config() -> dict:
             data = json.load(f)
         if isinstance(data, dict):
             cfg.update({k: v for k, v in data.items() if k in DEFAULT_CONFIG})
+            if cfg.get("last_view") == "fixer":     # the Conflict Fixer was removed
+                cfg["last_view"] = "all"
             if "setup_done" not in data:   # settings from before the setup existed: once only
                 cfg["fast_launch"] = False                       # now off by default
                 cfg["setup_done"] = bool(cfg.get("community_path") and cfg.get("library_roots"))
@@ -1220,15 +1222,30 @@ def _found_from_manifest(name, data, size, source, inner="", is_zip=False):
                       inner=inner, is_zip=is_zip)
 
 
-def find_addons(paths: list[str]) -> tuple[list[FoundAddon], list[str]]:
-    """Add-ons inside dropped zips and folders (a package = a folder with manifest.json; nothing inside a
-    package is looked at again). Returns (found, things with no add-on in them)."""
+def _walk_for_addons(folder: str, found: list) -> None:
+    for cur, dirs, files in os.walk(lp(folder)):
+        if "manifest.json" in (f.lower() for f in files):
+            dirs[:] = []            # a package: don't look inside it again
+            mf = next(f for f in files if f.lower() == "manifest.json")
+            with open(os.path.join(cur, mf), "rb") as f:
+                data = f.read()
+            real = cur[4:] if cur.startswith("\\\\?\\") else cur
+            found.append(_found_from_manifest(os.path.basename(real.rstrip("\\/")), data, folder_size(real), real))
+
+
+def find_addons(paths: list[str], errors: dict | None = None) -> tuple[list[FoundAddon], list[str]]:
+    """Add-ons inside dropped archives (.zip / .7z / .rar) and folders (a package = a folder with
+    manifest.json; nothing inside a package is looked at again). Returns (found, things with no add-on in
+    them); errors, if given, gets {path: why it couldn't be read}."""
+    import archives  # noqa: PLC0415
     found: list[FoundAddon] = []
     empty: list[str] = []
     for p in paths:
         before = len(found)
         try:
-            if os.path.isfile(p) and p.lower().endswith(".zip"):
+            if archives.is_archive(p) and archives.needs_unpacking(p):
+                _walk_for_addons(archives.unpack(p), found)         # .7z / .rar / zips Python can't read
+            elif os.path.isfile(p) and p.lower().endswith(".zip"):
                 with zipfile.ZipFile(lp(p)) as z:
                     infos = z.infolist()
                     roots = sorted({i.filename.replace("\\", "/").rsplit("/", 1)[0] for i in infos
@@ -1249,17 +1266,14 @@ def find_addons(paths: list[str]) -> tuple[list[FoundAddon], list[str]]:
                                                                               if i.filename.lower() == "manifest.json"))
                         found.append(_found_from_manifest(name, data, size, p, r if pre else "", True))
             elif os.path.isdir(p):
-                for cur, dirs, files in os.walk(lp(p)):
-                    if "manifest.json" in (f.lower() for f in files):
-                        dirs[:] = []            # a package: don't look inside it again
-                        mf = next(f for f in files if f.lower() == "manifest.json")
-                        with open(os.path.join(cur, mf), "rb") as f:
-                            data = f.read()
-                        real = cur[4:] if cur.startswith("\\\\?\\") else cur
-                        found.append(_found_from_manifest(os.path.basename(real.rstrip("\\/")), data,
-                                                          folder_size(real), real))
-        except (OSError, zipfile.BadZipFile, StopIteration, KeyError):
-            pass
+                _walk_for_addons(p, found)
+        except archives.ArchiveError as e:
+            if errors is not None:
+                errors[p] = str(e)
+        except (OSError, zipfile.BadZipFile, StopIteration, KeyError, NotImplementedError, RuntimeError,
+                EOFError) as e:
+            if errors is not None:
+                errors[p] = f"{os.path.basename(p)} couldn't be read ({e})"
         if len(found) == before:
             empty.append(p)
     # the same package dropped twice: keep the first
@@ -1281,6 +1295,19 @@ def install_addon(f: FoundAddon, dest_dir: str, progress=None) -> str:
     tmp = os.path.join(dest_dir, f".installing-{f.name}")
     if os.path.exists(lp(tmp)):
         _rmtree(tmp)
+    import archives  # noqa: PLC0415
+    if not f.is_zip and archives.is_unpacked(f.source):
+        # unpacked from a .7z / .rar into a temporary folder: move it (no second copy of a big add-on)
+        try:
+            shutil.move(lp(f.source), lp(tmp))
+            os.replace(lp(tmp), lp(target))
+        except BaseException:
+            if os.path.exists(lp(tmp)):
+                _rmtree(tmp)
+            raise
+        if progress:
+            progress(f.size)
+        return target
     os.makedirs(lp(tmp))
     done = 0
     try:

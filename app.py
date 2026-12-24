@@ -10,6 +10,7 @@ Run:  python app.py        Needs: Pillow
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import queue
 import sys
@@ -37,7 +38,7 @@ INSP_MIN_LIST = 560   # the panel only opens when the list keeps at least this m
 NAME_MIN = 240            # the list never squeezes an add-on's name below this
 
 # views
-ALL, ON, OFF, ALWAYS, DUPES, COMMUNITY, FIXER, DEPS = "all", "on", "off", "always", "dupes", "community", "fixer", "deps"
+ALL, ON, OFF, ALWAYS, DUPES, COMMUNITY, DEPS = "all", "on", "off", "always", "dupes", "community", "deps"
 MISSING = "missing"
 LMV = "livery-manager"
 TYPE = "type:"
@@ -145,7 +146,6 @@ class App(LiveryMixin):
         self.comm_filter = "All"
         self.search_text = ""
         self.pick: dict | None = None
-        self.fixer = {"mode": "file", "rows": [], "chosen": set(), "scanned": False, "busy": False}
         self.status_text = "Ready."
         self.scroll_y = 0
         self.side_scroll = 0
@@ -196,6 +196,7 @@ class App(LiveryMixin):
         self._liv_init()
         threading.Thread(target=self._thumb_worker, daemon=True).start()
         threading.Thread(target=core.prune_thumb_cache, daemon=True).start()
+        threading.Thread(target=lambda: __import__("archives").cleanup(), daemon=True).start()   # leftovers
         self.root.after(30, self._pump)
         self.root.after(200, self.first_run)
 
@@ -306,6 +307,8 @@ class App(LiveryMixin):
             self.close_inspector()
         elif self.sel:
             self.clear_selection()
+        elif self.liv_picked:
+            self.liv_clear_picked()
 
     def save(self):
         core.save_config(self.cfg)
@@ -622,7 +625,7 @@ class App(LiveryMixin):
         return out
 
     def is_addon_view(self):
-        return self.view not in (COMMUNITY, FIXER, DEPS) and not self.view.startswith(LIV)
+        return self.view not in (COMMUNITY, DEPS) and not self.view.startswith(LIV)
 
     # ================================================== layout
     def _on_configure(self, e):
@@ -721,7 +724,6 @@ class App(LiveryMixin):
         rows.append(("item", "Community Folder", COMMUNITY, f"⚠ {broken}" if broken else
                      str(len(self.community)), 0, "box"))
         rows.append(("item", "Dependencies", DEPS, "", 0, "link"))
-        rows.append(("item", "Conflict Fixer", FIXER, "", 0, "warn"))
         # foldable sections: a folded header hides everything up to the next header
         folded = set(self.cfg.get("side_collapsed", []))
         out, skip = [], False
@@ -999,6 +1001,7 @@ class App(LiveryMixin):
             self.liv_variant, self.liv_winglet, self.liv_engine = "All", "Any", "Any"
         self.view = view
         self.sel.clear()
+        self.liv_picked.clear()
         self.cfg["last_view"] = view if not view.startswith(FOLDER) and view != MISSING else ALL
         self.save()
         self.rebuild()
@@ -1012,7 +1015,7 @@ class App(LiveryMixin):
             return self.liv_title()
         return {ALL: "All Add-ons", ON: IN_C, OFF: OUT_C, ALWAYS: "Always On", DUPES: "Same Name",
                 MISSING: "Missing Dependencies", LMV: "Livery Packages",
-                COMMUNITY: "Community Folder", FIXER: "Conflict Fixer", DEPS: "Dependencies"}.get(v) or (
+                COMMUNITY: "Community Folder", DEPS: "Dependencies"}.get(v) or (
             v[len(PRESET):] if v.startswith(PRESET) else ("Livery Packs" if v == TYPE + "Livery" else v[len(TYPE):]) if v.startswith(TYPE) else
             (self.cfg["root_captions"].get(v[len(FOLDER):]) or
              ("Livery Packages" if self.is_lm_root(v[len(FOLDER):]) else
@@ -1074,14 +1077,14 @@ class App(LiveryMixin):
             self._build_pick_bar()
         elif self.sel and self.is_addon_view():
             self._build_selection_bar()
+        elif self.liv_picked and self.is_livery_view():
+            self._build_liv_selection_bar()
         elif self.is_livery_view():
             self._build_livery_bar()
         elif self.cfg.get("clean_saved") is not None and self.is_addon_view():
             self._build_clean_bar()
         elif self.view == COMMUNITY:
             self._build_community_bar()
-        elif self.view == FIXER:
-            self._build_fixer_bar()
         elif self.view != DEPS:
             self._build_filter_bar()
         if self.is_addon_view() and self.cfg.get("view") == "list":
@@ -1123,14 +1126,14 @@ class App(LiveryMixin):
         """Right-aligned button in the second toolbar row; returns the next x_right."""
         s, k = self.kit.s, self.kit
         font = k.font(12.5, kind="semibold")
-        w = width or int(font.measure(text) / k.scale) + (44 if icon_name else 28)
+        w = width or self._w_text(text, 44 if icon_name else 28)
         Button(k, x_right - s(w), s(100), w, 32, text, style, icon_name=icon_name, icon_size=13, radius=9,
                font=font, command=command, tags=("main", "chrome"))
         return x_right - s(w) - s(8)
 
     def _w_text(self, text, extra):
         k = self.kit
-        return int(k.font(12.5, kind="semibold").measure(text) / k.scale) + extra
+        return math.ceil(k.font(12.5, kind="semibold").measure(text) / k.scale) + extra + 2   # never a px short
 
     def _build_filter_bar(self):
         s, k = self.kit.s, self.kit
@@ -1259,19 +1262,6 @@ class App(LiveryMixin):
             text = sh if short else full
             xr = self._bar_button(xr, text, cmd, st, icon_name=ic, width=40 if not text else None)
 
-    def _build_fixer_bar(self):
-        s = self.kit.s
-        f = self.fixer
-        self._chip_row(self.gx, s(100), ["modelLib.bgl files", "MaterialLibs folders"],
-                       "modelLib.bgl files" if f["mode"] == "file" else "MaterialLibs folders", self.set_fixer_mode)
-        W, _ = self.size()
-        xr = W - s(24)
-        if f["rows"]:
-            xr = self._bar_button(xr, f"Rename {len(f['chosen'])} Chosen", self.fix_chosen, "primary")
-            xr = self._bar_button(xr, "Choose All", self.fixer_choose_all)
-        self._bar_button(xr, "Scanning…" if f["busy"] else "Scan Add-ons", self.fixer_scan, icon_name="search")
-
-    # ---- filter setters
     def set_type_filter(self, v):
         self.type_filter = v
         self.rebuild()
@@ -1325,12 +1315,6 @@ class App(LiveryMixin):
                           and (not q or q in f"{i.name} {i.title}".lower())]
             self.kind = "community"
             count_txt = f"{len(self.items)} items in Community"
-        elif v == FIXER:
-            self.items = self.fixer["rows"]
-            self.kind = "fixer"
-            count_txt = ("No clashes found." if self.fixer["scanned"] and not self.items else
-                         f"{len(self.items)} clashing copies" if self.items else
-                         "Find scenery add-ons that ship the same file, so one hides the other's objects.")
         elif v == DEPS:
             keys = [k for k, m in self.cfg["addons"].items() if (m.get("deps") or m.get("conflicts"))]
             q = self.search.get().strip().lower() if hasattr(self, "search") else ""
@@ -1417,7 +1401,7 @@ class App(LiveryMixin):
             self._restack()
             return
         draw = {"grid": self._card, "gallery": self._tile, "list": self._row, "community": self._comm_row,
-                "fixer": self._fixer_row, "deps": self._deps_row, "livery": self._liv_card,
+                "deps": self._deps_row, "livery": self._liv_card,
                 "livery_list": self._liv_row}[self.kind]
         if self.kind == "list":
             self._cols = self.list_columns()
@@ -1473,9 +1457,6 @@ class App(LiveryMixin):
             t1, t2 = "No Community folder", "Open Settings to choose your MSFS 2024 Community folder."
         elif self.is_livery_view():
             t1, t2 = self._liv_empty()
-        elif v == FIXER:
-            t1, t2 = ("No clashes", "Every scenery file has its own name.") if self.fixer["scanned"] else \
-                ("Check for clashing files", "Click Scan Add-ons. Nothing is changed until you rename.")
         elif v == DEPS:
             t1, t2 = "No dependencies yet", "Open an add-on and choose what it needs under Dependencies."
         elif v == COMMUNITY:
@@ -1560,14 +1541,17 @@ class App(LiveryMixin):
         self.rebuild(keep_scroll=True)
 
     def _select_all_key(self, e=None):
-        if self.sheets or self.pick or not self.is_addon_view():
+        if self.sheets or self.pick or not (self.is_addon_view() or self.is_livery_view()):
             return
         try:
             if self.root.focus_get() is self.search.entry:
                 return                         # Ctrl+A in the search box selects its text
         except (AttributeError, KeyError, tk.TclError):
             pass
-        self.select_shown(True)
+        if self.is_livery_view():
+            self.liv_pick_all(True)
+        else:
+            self.select_shown(True)
         return "break"
 
     def clear_selection(self):
@@ -1831,13 +1815,16 @@ class App(LiveryMixin):
                 self.toast("Nothing to undo.")
             return
         label, prev = self.undo_stack.pop()
-        if isinstance(prev, tuple) and prev[0] == "liv":      # a livery Hide / Show
-            _, liv, hide = prev
-            if os.path.isdir(liv.path) and liv.hidden == hide:
-                self.set_livery_hidden(liv, not hide, record=False)
-                self.toast(f"Undone - {liv.name} is {'back in the sim' if hide else 'hidden again'}.")
+        if isinstance(prev, tuple) and prev[0] == "livs":     # a livery Hide / Show (one or many)
+            _, livs, hide = prev
+            back = [l for l in livs if os.path.isdir(l.path) and l.hidden == hide]
+            if back:
+                self.set_liveries_hidden(back, not hide, record=False)
+                what = back[0].name if len(back) == 1 else f"{len(back)} liveries"
+                self.toast(f"Undone - {what} {'is' if len(back) == 1 else 'are'} "
+                           f"{'back in the sim' if hide else 'hidden again'}.")
             else:
-                self.toast("Can't undo - that livery has moved since.")
+                self.toast("Can't undo - those liveries have moved since.")
             return
         cur = {a.key for a in self.addons if a.enabled}
         plan = core.Plan(enable=sorted(k for k in prev - cur if k in self.by_key), disable=sorted(cur - prev))
@@ -2207,26 +2194,6 @@ class App(LiveryMixin):
         else:
             Button(k, xr - s(84), cy - s(15), 84, 30, "Open", "glass", font=font,
                    command=lambda: open_in_explorer(item.target or item.path), tags=tags)
-
-    def _fixer_row(self, c, x, y):
-        s, k = self.kit.s, self.kit
-        tags = self._row_panel(y)
-        cy = y + s(ROW_H) / 2
-        key = (c.addon_path, c.rel)
-        if c.blocked:
-            ic = k.photo(("ico", "warn", 16, ORANGE), lambda: icon("warn", s(16), ORANGE))
-            self.c.create_image(self.gx + s(30), cy, image=ic, tags=tags)
-        else:
-            Toggle(k, self.gx + s(12), cy - s(14), key in self.fixer["chosen"],
-                   lambda v, kk=key: self._fixer_pick(kk, v), tags=tags)
-        nf = k.font(13, kind="semibold")
-        self.c.create_text(self.gx + s(74), cy - s(8), anchor="w", text=k.truncate(c.addon, nf, self.gw * 0.4),
-                           fill=TEXT, font=nf, tags=tags)
-        self.c.create_text(self.gx + s(74), cy + s(9), anchor="w", text=k.truncate(c.rel, k.font(11), self.gw * 0.45),
-                           fill=TEXT3, font=k.font(11), tags=tags)
-        txt = c.blocked or ("Same as " + ", ".join(c.shared_with))
-        self.c.create_text(self.gx + self.gw * 0.52, cy, anchor="w", text=k.truncate(txt, k.font(12), self.gw * 0.46),
-                           fill=rgb_hex(ORANGE) if c.blocked else TEXT2, font=k.font(12), tags=tags)
 
     def _deps_row(self, a, x, y):
         s, k = self.kit.s, self.kit
@@ -3089,70 +3056,6 @@ class App(LiveryMixin):
             self.cfg["library_roots"].append(d)
             self.save()
         self.refresh()
-
-    # ================================================== fixer
-    def set_fixer_mode(self, label):
-        self.fixer.update(mode="file" if label.startswith("model") else "folder", rows=[], chosen=set(), scanned=False)
-        self.rebuild()
-
-    def fixer_scan(self):
-        f = self.fixer
-        if f["busy"]:
-            return
-        f["busy"] = True
-        self.rebuild()
-        import tools
-        scenery = [a for a in self.addons if a.ctype in ("Scenery", "Library", "Other")]
-
-        def work():
-            return tools.scan_conflicts(scenery, "modelLib.bgl" if f["mode"] == "file" else "MaterialLibs",
-                                        f["mode"] == "folder")
-
-        def done(r):
-            f["busy"] = False
-            if isinstance(r, Exception):
-                self.alert("Scan failed", str(r))
-                r = []
-            f["rows"], f["scanned"] = r, True
-            f["chosen"] = {(c.addon_path, c.rel) for c in r if not c.blocked}
-            self.set_status(f"Scanned {len(scenery)} scenery add-ons.")
-            self.rebuild()
-        self.set_status("Looking for clashing files…")
-        self.bg(work, done)
-
-    def _fixer_pick(self, key, v):
-        (self.fixer["chosen"].add if v else self.fixer["chosen"].discard)(key)
-        self.rebuild(keep_scroll=True)
-
-    def fixer_choose_all(self):
-        f = self.fixer
-        allk = {(c.addon_path, c.rel) for c in f["rows"] if not c.blocked}
-        f["chosen"] = set() if f["chosen"] == allk else allk
-        self.rebuild(keep_scroll=True)
-
-    def fix_chosen(self):
-        import tools
-        f = self.fixer
-        items = [c for c in f["rows"] if (c.addon_path, c.rel) in f["chosen"]]
-        if not items:
-            return
-        what = "file" if f["mode"] == "file" else "folder"
-
-        def go():
-            def work():
-                return tools.fix_conflicts(items, f["mode"] == "folder")
-
-            def done(log):
-                if isinstance(log, Exception):
-                    log = [str(log)]
-                self.alert("Renaming finished", "\n".join(log))
-                f.update(rows=[], chosen=set(), scanned=False)
-                self.rebuild()
-            self.bg(work, done)
-        self._sim_guard(lambda: self.confirm(
-            f"Rename {len(items)} {what}{'s' if len(items) != 1 else ''}?",
-            f"Each chosen add-on gets its own name for the {what} (e.g. modelLib_<addon>.bgl) and its layout.json is "
-            "updated. Close MSFS first.", "Rename", go))
 
     # ================================================== launch
     def launch(self):

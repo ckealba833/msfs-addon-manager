@@ -35,6 +35,8 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
   the aircraft's filters (PMDG configuration, winglets, 777 engines; Fenix engines and wingtips...).
   Cards or a compact list (registration, variant, source). **Livery Packs** lists livery add-ons from
   your library that weren't installed by the app - they're added to Community like any add-on.
+- **Select several liveries** (checkbox, Shift+click for a range, Ctrl+A for all shown) to Hide, Show or
+  Delete them together - Hide / Show undo in one step.
 - **Hide / Show** a livery without deleting it (undo with the toast or Ctrl+Z), **Delete** (optionally with its options files),
   **Organise** liveries installed some other way into one folder per aircraft.
 - **Install folders** (Settings → Liveries): Community, one folder of your own, or one per developer. Folders outside
@@ -95,10 +97,7 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 - **Community Folder view:** links made here, links from other tools, broken links (remove one or
   all), real folders (**Move to Library…** moves them into your library and links them back, so they
   stay on). Counts, active size and free space in the sidebar.
-- **Conflict Fixer:** finds scenery add-ons that ship a `modelLib.bgl` file or `MaterialLibs` folder
-  with the same name at the same place (MSFS loads only one, so the other loses objects or
-  materials). Renames the chosen copies and updates each `layout.json` (skipped when a `bglindex.out`
-  is present).
+
 - **Fast with big libraries:** manifests are read once and re-read only when they change, liveries are
   rescanned only when their folders change (Refresh / F5 always rescans everything), and thumbnails
   are kept ready-made in `%APPDATA%\MSFS Addon Manager\thumbs`.
@@ -112,7 +111,8 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 - **Install add-ons:** drop add-on zips or folders anywhere outside the Livery Manager section (or use
   ⋯ → Install Add-ons…). Every folder with a manifest.json inside is found, you pick which folder of your
   library they go into, and optionally they're added to Community straight away. Add-ons you already have
-  get Replace / Skip. Only .zip archives can be read. Livery drops only work in the Livery Manager section.
+  get Replace / Skip. Reads .zip (including the Deflate64 zips Windows makes for big files), .7z and .rar - the last two
+  through Windows' own archive tool; password-protected and old "solid" RAR files must be unpacked first. Livery drops only work in the Livery Manager section.
 - **Launch MSFS:** Microsoft Store, Steam or your own program, with fast launch; optionally pick a
   preset first. Warns before switching add-ons while MSFS is running.
 - **Backup** of your settings (presets, tags, dependencies, captions) - by hand or automatically.
@@ -122,7 +122,6 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 | File | What it is |
 |---|---|
 | `core.py` | Library scan, links, switching rules, presets, launch, backup (no UI) |
-| `tools.py` | modelLib / MaterialLibs conflict fixer (no UI) |
 | `livery_core.py` | The livery engine (from MSFS Livery Manager, no UI) |
 | `liveries.py` | The Liveries section, cards, hide/delete/organise, drag & drop |
 | `kit.py` | The glass UI kit (same look as MSFS Livery Manager) |

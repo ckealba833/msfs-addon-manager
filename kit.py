@@ -302,6 +302,7 @@ class UIKit:
         self._imgs: dict = {}
         self._slots: dict = {}
         self._n = 0
+        self.shortened: dict[str, str] = {}   # button tag -> label that didn't fit
         self._binds: list = []
         self._binds_checked = 0
         fams = set(tkfont.families(root))
@@ -444,6 +445,8 @@ class Button:
                 room -= kit.font(12).measure(str(right_text)) + s(10)
             room -= reserve
             if font.measure(text) > room:
+                if not style.startswith("row"):    # sidebar rows shorten long names on purpose
+                    kit.shortened[self.tag] = text  # (checked by the layout tests: a cut-off button label)
                 text = kit.truncate(text, font, max(room, s(20)))
         tw = font.measure(text) if text else 0
         gap = s(7) if (ic and text) else 0

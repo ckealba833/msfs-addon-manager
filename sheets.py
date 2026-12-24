@@ -205,6 +205,15 @@ class FolderPickSheet(Sheet):
 # ======================================================================
 # Install add-ons (drag & drop outside Livery Manager, or ⋯ → Install Add-ons…)
 # ======================================================================
+def _cleanup_unpacked_later(app):
+    """Unpacked .7z / .rar folders go once no install window is open any more."""
+    def go():
+        if not any(isinstance(sh, (InstallSheet, AddonInstallSheet)) for sh in app.sheets):
+            import archives  # noqa: PLC0415
+            threading.Thread(target=archives.cleanup, daemon=True).start()
+    app.root.after(200, go)
+
+
 class AddonInstallSheet(Sheet):
     """Add-ons found in dropped zips / folders go into a library folder you pick."""
     W = 640
@@ -219,8 +228,10 @@ class AddonInstallSheet(Sheet):
         v = app.view
         self.dest = v[len("folder:"):] if v.startswith("folder:") and v[len("folder:"):] in app.folders else (
             app.cfg.get("addon_install_dir") if app.cfg.get("addon_install_dir") in app.folders else None)
+        if self.dest and not self._dest_ok(self.dest):
+            self.dest = None
         self.text(28, 24, "Install Add-ons", 20, kind="semibold")
-        self.text(28, 56, "Zips or folders with a manifest.json. They're copied into a folder of your library.", 13,
+        self.text(28, 56, "Zip, 7z or rar files, or folders, with a manifest.json - put into a folder of your library.", 13,
                   TEXT2, width=self.W - 56)
         self.button(self.W - 28 - 30, 22, 30, 30, "", "plain", icon_name="close", command=self.try_close)
         self.dyn = self.kit.tag("dyn")
@@ -239,15 +250,15 @@ class AddonInstallSheet(Sheet):
         list_h = H - top - 12 - 44 - 2 * 54 - 16 - 70
         if not self.found:
             self.group(28, top, W - 56, list_h)
-            self._t(W / 2, top + list_h / 2 - 12, "Drop add-on zips or folders here", 15, TEXT2, anchor="center",
+            self._t(W / 2, top + list_h / 2 - 12, "Drop add-on archives or folders here", 15, TEXT2, anchor="center",
                     kind="semibold")
-            self._t(W / 2, top + list_h / 2 + 14, "or use Add Zips… / Add Folder… below", 12, TEXT3, anchor="center")
+            self._t(W / 2, top + list_h / 2 + 14, "or use Add Files… / Add Folder… below", 12, TEXT3, anchor="center")
         else:
             rows_fit = max(1, int((list_h - 8) // self.R))
             list_h = min(len(self.found), rows_fit) * self.R + 8 if len(self.found) <= rows_fit else list_h
             self.area = ListArea(self, 28, top, W - 56, list_h, self.R, len(self.found), self._row)
         by = top + list_h + 12
-        for x, w, label, cmd, st in ((28, 112, "Add Zips…", self.browse_zips, "glass"),
+        for x, w, label, cmd, st in ((28, 112, "Add Files…", self.browse_zips, "glass"),
                                      (148, 124, "Add Folder…", self.browse_folder, "glass")):
             Button(k, self.X(x), self.Y(by), w, 32, label, st, radius=9, font=k.font(12.5, kind="semibold"),
                    command=cmd, tags=self.T())
@@ -328,6 +339,11 @@ class AddonInstallSheet(Sheet):
             self.area.wheel(d)
 
     # ---- choosing
+    def _dest_ok(self, p):
+        """A library folder, and not one of the livery install folders (those hold only livery packages)."""
+        return (any(core.under(p, r) for r in self.app.roots())
+                and not any(core.under(p, d) for d in self.app.lm_dirs))
+
     def _set_comm(self, on):
         self.add_to_comm = bool(on)
         self.app.cfg["install_add_to_community"] = self.add_to_comm
@@ -353,23 +369,30 @@ class AddonInstallSheet(Sheet):
     def add(self, paths):
         if self.busy or not paths:
             return
-        self.set_status("Looking for add-ons…")
+        self.set_status("Looking for add-ons… (big .7z / .rar files take a moment to unpack)")
+        errors: dict = {}
 
         def done(res):
             if isinstance(res, Exception):
                 self.set_status(f"Couldn't read that: {res}")
                 return
             found, empty = res
+            self.set_status("")
             have = {f.name.lower() for f in self.found}
             self.found += [f for f in found if f.name.lower() not in have]
             self._draw()
-            if empty:
-                names = ", ".join(os.path.basename(e.rstrip("\\/")) for e in empty[:3]) + \
-                    (f" and {len(empty) - 3} more" if len(empty) > 3 else "")
-                self.app.alert("No add-on found", f"{names}: no folder with a manifest.json in it. Liveries go in "
-                               "the Livery Manager section (drop them there). Only .zip archives can be read - "
-                               "unpack .7z / .rar files first.")
-        self.app.bg(lambda: core.find_addons(paths), done)
+            problems = [errors[e] for e in empty if e in errors]
+            plain = [e for e in empty if e not in errors]
+            lines = list(problems)
+            if plain:
+                names = ", ".join(os.path.basename(e.rstrip("\\/")) for e in plain[:3]) + \
+                    (f" and {len(plain) - 3} more" if len(plain) > 3 else "")
+                lines.append(f"{names}: no folder with a manifest.json in it. Liveries go in the Livery Manager "
+                             "section (drop them there).")
+            if lines:
+                self.app.alert("Couldn't read that" if problems and not plain else "No add-on found",
+                               "\n\n".join(lines[:6]))
+        self.app.bg(lambda: core.find_addons(paths, errors), done)
 
     def remove(self, i):
         if not self.busy and 0 <= i < len(self.found):
@@ -382,8 +405,8 @@ class AddonInstallSheet(Sheet):
             self._draw()
 
     def browse_zips(self):
-        f = filedialog.askopenfilenames(parent=self.app.root, title="Select add-on zips",
-                                        filetypes=[("Zip files", "*.zip")])
+        f = filedialog.askopenfilenames(parent=self.app.root, title="Select add-on archives",
+                                        filetypes=[("Archives", "*.zip *.7z *.rar"), ("All files", "*.*")])
         if f:
             self.add(list(f))
 
@@ -404,6 +427,10 @@ class AddonInstallSheet(Sheet):
             return
         self.close()
 
+    def close(self):
+        super().close()
+        _cleanup_unpacked_later(self.app)
+
     # ---- installing
     def start(self):
         if self.busy:
@@ -411,7 +438,8 @@ class AddonInstallSheet(Sheet):
         if not self.found:
             self.set_status("Add some add-ons first.")
             return
-        if not self.dest or not os.path.isdir(self.dest):
+        if not self.dest or not os.path.isdir(self.dest) or not self._dest_ok(self.dest):
+            self.dest = None
             self.choose_dest(then=self.start)
             return
         dupes = [f for f in self.found if self._existing(f)]
@@ -2045,7 +2073,7 @@ class InstallSheet(Sheet):
         self.zone_y, self.zone_h = 90, 150
         self._draw_zone()
         by = self.zone_y + self.zone_h + 12
-        self.button(28, by, 112, 32, "Add Zips…", "glass", command=self.browse_zips)
+        self.button(28, by, 112, 32, "Add Files…", "glass", command=self.browse_zips)
         self.button(148, by, 120, 32, "Add Folder…", "glass", command=self.browse_folder)
         self.button(276, by, 100, 32, "Add .ini…", "glass", command=self.browse_ini)
         self.button(self.W - 28 - 80, by, 80, 32, "Clear", "plain", command=self.clear)
@@ -2106,9 +2134,10 @@ class InstallSheet(Sheet):
             tray = self.kit.photo(("ico", "tray", 38, (150, 152, 166)), lambda: icon("tray", s(38), (150, 152, 166), 1.4))
             cx, cy = self.X(self.W / 2), self.Y(self.zone_y + self.zone_h / 2)
             self.c.create_image(cx, cy - s(26), image=tray, tags=tags)
-            msg = "Drop livery zips, folders or .ini files here" if self.app.dnd_ok else "Add livery zips, folders or .ini files"
+            msg = ("Drop livery archives, folders or .ini files here" if self.app.dnd_ok
+                   else "Add livery archives (.zip, .7z, .rar), folders or .ini files")
             self.c.create_text(cx, cy + s(14), text=msg, fill=TEXT, font=self.kit.font(14, kind="semibold"), tags=tags)
-            self.c.create_text(cx, cy + s(36), text="Packs with several liveries and zips inside zips work too.",
+            self.c.create_text(cx, cy + s(36), text="Zip, 7z and rar work - packs with several liveries and zips inside zips too.",
                                fill=TEXT3, font=self.kit.font(12), tags=tags)
             return
         maxrows = 4
@@ -2183,7 +2212,7 @@ class InstallSheet(Sheet):
         bad = []
         for p in paths:
             p = os.path.normpath(p)
-            if os.path.isdir(p) or p.lower().endswith((".zip", ".ini")):
+            if os.path.isdir(p) or p.lower().endswith((".zip", ".7z", ".rar", ".ini")):
                 if p not in self.items:
                     self.items.append(p)
             else:
@@ -2246,8 +2275,9 @@ class InstallSheet(Sheet):
         self.app.save()
 
     def browse_zips(self):
-        f = filedialog.askopenfilenames(parent=self.app.root, title="Select livery zips",
-                                        initialdir=self._initialdir(), filetypes=[("Zip files", "*.zip")])
+        f = filedialog.askopenfilenames(parent=self.app.root, title="Select livery archives",
+                                        initialdir=self._initialdir(),
+                                        filetypes=[("Livery archives", "*.zip *.7z *.rar"), ("All files", "*.*")])
         if f:
             self._remember(f[0])
             self.add(list(f))
@@ -2271,6 +2301,10 @@ class InstallSheet(Sheet):
             return
         self.close()
 
+    def close(self):
+        super().close()
+        _cleanup_unpacked_later(self.app)
+
     # ---- install
     def start(self):
         if self.busy:
@@ -2280,7 +2314,7 @@ class InstallSheet(Sheet):
             self.app.root.after(300, self.start)
             return
         if not self.items:
-            self.set_status("Add some livery zips or folders first.")
+            self.set_status("Add some livery archives or folders first.")
             return
         community = self.app.cfg.get("community_path")
         if not community or not os.path.isdir(community):

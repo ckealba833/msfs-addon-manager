@@ -21,6 +21,8 @@ import sys
 import tempfile
 import time
 import zipfile
+
+import archives
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Callable, Iterable
@@ -1325,12 +1327,15 @@ def install_paths(paths: list[str], opts: InstallOptions, progress: ProgressFn |
             try:
                 if os.path.isdir(p):
                     queue.append(FolderSource(p))
-                elif p.lower().endswith(".zip"):
-                    queue.append(ZipSource(p))
+                elif archives.is_archive(p):
+                    # .7z / .rar / zips Python can't read are unpacked first; other zips are read in place
+                    queue.append(FolderSource(archives.unpack(p)) if archives.needs_unpacking(p) else ZipSource(p))
                 elif p.lower().endswith(".ini"):
                     loose_ini.append(p)
                 else:
-                    report.skipped.append(f"{os.path.basename(p)} (not a zip, folder or .ini)")
+                    report.skipped.append(f"{os.path.basename(p)} (not an archive, folder or .ini)")
+            except archives.ArchiveError as e:
+                report.errors.append(str(e))
             except (OSError, zipfile.BadZipFile) as e:
                 report.errors.append(f"{os.path.basename(p)}: cannot open ({e})")
 
@@ -1354,7 +1359,7 @@ def install_paths(paths: list[str], opts: InstallOptions, progress: ProgressFn |
                     try:
                         s.copy_to(rel, zpath)
                         next_queue.append(ZipSource(zpath, label=f"{src.label} › {PurePosixPath(rel).name}"))
-                    except (OSError, zipfile.BadZipFile) as e:
+                    except (OSError, zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError) as e:
                         report.errors.append(f"{rel}: cannot open nested zip ({e})")
             queue = next_queue
             depth += 1
@@ -1394,7 +1399,7 @@ def install_paths(paths: list[str], opts: InstallOptions, progress: ProgressFn |
                         f"{l.meta.name}  [{ac}{' · ' + l.meta.variant if l.meta.variant else ''}]")
                 report.extras.append(f"{name} - installed whole as its own folder: it brings its own "
                                      f"cabin, cockpit or other parts for the {aircraft}")
-            except OSError as e:
+            except (OSError, NotImplementedError, RuntimeError, EOFError, zipfile.BadZipFile) as e:
                 report.errors.append(f"{name}: {e}")
 
         # Shared texture folders (e.g. iniBuilds "Common_PAL"): not liveries for any aircraft, but
@@ -1490,7 +1495,7 @@ def install_paths(paths: list[str], opts: InstallOptions, progress: ProgressFn |
                         r = _install_ini(found.source, rel, aircraft, opts.sim_version, meta.atc_id)
                         if r:
                             report.configs.append(r)
-            except OSError as e:
+            except (OSError, NotImplementedError, RuntimeError, EOFError, zipfile.BadZipFile) as e:
                 report.errors.append(f"{meta.name}: {e}")
 
         # Shared texture folders, next to the liveries that use them.
@@ -1507,7 +1512,7 @@ def install_paths(paths: list[str], opts: InstallOptions, progress: ProgressFn |
                 _copy_extras(found, pkg_dir)
                 touched_packages.add(pkg_dir)
                 report.extras.append(f"{folder} - textures shared by {aircraft} liveries")
-            except OSError as e:
+            except (OSError, NotImplementedError, RuntimeError, EOFError, zipfile.BadZipFile) as e:
                 report.errors.append(f"{folder}: {e}")
 
         # 3. Loose .ini files (dropped alone or sitting next to liveries in a zip).
