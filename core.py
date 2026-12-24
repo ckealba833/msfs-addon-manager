@@ -167,8 +167,13 @@ def load_config() -> dict:
                 cfg["fast_launch"] = False                       # now off by default
                 cfg["setup_done"] = bool(cfg.get("community_path") and cfg.get("library_roots"))
             # sidebar headings renamed: keep sections folded that were folded
-            ren = {"BROWSE": "ADDONS", "LIVERIES": "LIVERY MANAGER"}
+            ren = {"BROWSE": "ADD-ONS", "ADDONS": "ADD-ONS", "LIVERIES": "LIVERIES", "LIVERY MANAGER": "LIVERIES"}
             cfg["side_collapsed"] = list(dict.fromkeys(ren.get(c, c) for c in cfg.get("side_collapsed", [])))
+            # 1.1: In / Not in Community, Always On, Same Name, Missing Dependencies left the sidebar
+            if cfg.get("last_view") in ("on", "off", "always"):
+                cfg["last_view"] = "all"
+            elif cfg.get("last_view") in ("dupes", "missing"):
+                cfg["last_view"] = "attention"
             # 2.1 and older: folders set to "By type" one by one -> types for the whole sidebar
             if "sidebar_mode" not in data and data.get("flat_roots"):
                 cfg["sidebar_mode"] = "types"

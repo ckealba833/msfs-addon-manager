@@ -48,9 +48,15 @@ its settings (install folders, aircraft folder fixes) are taken over automatical
 
 ### Add-ons
 
+- **Sidebar:** ADD-ONS (All add-ons and your folders or types, each showing in the sim / total, e.g. 9/15),
+  **Needs attention** (missing libraries and same-name add-ons, only when there are any), LIVERIES and
+  PRESETS (+ to make one). Community folder, Dependencies and Settings sit at the bottom. Click a folder to
+  narrow both bays to it. Drag add-ons onto a folder to move them there, or onto a preset to add them.
+  The **Show** filter finds Always on / Never enable add-ons.
 - **Two bays (default view):** your library on the left, what's in the sim (Community) on the right.
   Drag add-ons from one bay to the other to put them in the sim or take them out. Click to select several
-  (Ctrl/Shift for more) and drag them together, or use the selection bar. Grid, list and gallery views are still in the layout switch at the top.
+  (Ctrl/Shift for more) and drag them together, or use the selection bar. Double-click an add-on
+  for its details. Grid, list and gallery views are still in the layout switch at the top.
 - **Built for:** each add-on shows whether it was built for MSFS 2024 or is an MSFS 2020 package
   running in compatibility (read from its manifest.json), with a matching filter.
 - **ADDONS: Folders or Types:** the sidebar lists your add-ons either by your own folders or by type
